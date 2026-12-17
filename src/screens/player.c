@@ -4,7 +4,7 @@
 #include "screens/board.h"
 #include "core/scrobble.h"
 #include "core/live.h"
-#include "core/tunarr.h"
+#include "core/xmltv_live.h"
 #include "screens/btrailer.h"
 #include "screens/livepeek.h"
 #include "screens/livehub.h"
@@ -355,7 +355,7 @@ static void fail(const char *t) {
     P.live = 0;
     P.started = 0;
     fmtRefNow = 0;
-    if (tunarr_retry_source()) set_status("Trying the next AIOStreams source");
+    if (xmltv_live_retry_source()) set_status("Trying the next AIOStreams source");
     else set_status("Playback failed. Waiting for the next program");
     return;
   }
@@ -2345,7 +2345,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   P.st = *s; snprintf(P.url, sizeof P.url, "%s", s->url); snprintf(P.alt, sizeof P.alt, "%s", nextAlt); nextAlt[0] = 0;
   if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) { hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url); fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url); } /* every request for it carries them */
   char info[700]; sb_stream_info(s, info, sizeof info); snprintf(P.sname, sizeof P.sname, "%s", info); snprintf(P.saddon, sizeof P.saddon, "%s", s->addon);
-  if (!P.isTrailer && !tunarr_channel(P.id) && strcmp(P.type, "other")) sb_remember_stream(P.id, P.vid, s); /* the torrent itself, resolved again next time */
+  if (!P.isTrailer && !xmltv_live_channel(P.id) && strcmp(P.type, "other")) sb_remember_stream(P.id, P.vid, s); /* the torrent itself, resolved again next time */
   if (!strncmp(P.url, "ytid:", 5)) { /* a YouTube video: found as the trailers are, behind the title art */
     P.resolving = 1; set_status(""); p2pTok++; P.ytTok = trailer_find(NULL, P.url + 5, 0, on_yt, (void *)(uintptr_t)p2pTok); return; }
   if (!strncmp(P.url, "p2p://", 6)) { /* the engine finds the peers and the file while the title art shows how it goes */
@@ -2417,7 +2417,7 @@ void player_scheduled_wait(const Item *channel) {
   player_prepare("tv", channel->id, channel->id, NULL);
   P.scheduled = 1;
   player_title_hint(channel);
-  player_status("Reading the Tunarr schedule");
+  player_status("Reading the XMLTV guide");
 }
 void player_scheduled_play(const Stream *stream, const Item *channel, const char *video, double start) {
   play_stream(stream, video, 0);

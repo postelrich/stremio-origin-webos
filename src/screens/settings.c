@@ -20,6 +20,8 @@
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/store.h"
+#include "core/xmltv_live.h"
+#include "ui/osk.h"
 #include "core/p2p.h"
 #include "core/json.h"
 #include "core/best.h"
@@ -103,7 +105,7 @@ static int lookList, openLookList; /* Appearance as the plain list (else two row
 #define NCAT 12
 #define MAXROWS 48
 static Setting profS[PROF_MAX + 2]; /* Profiles: each one (its editor), Add, Ask at start (screens/whos.c) */
-static Setting lookAcc, lookB[4], playBase[17], playS[13], audS[6], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
+static Setting lookAcc, lookB[4], playBase[18], playS[14], audS[6], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
 static Cat cats[NCAT]; static int ncat;
 static int cat_of(const Setting *opts) { for (int i = 0; i < ncat; i++) if (cats[i].opts == opts) return i; return -1; } /* a page by its rows (its place moves as pages come and go) */ /* (Keys leaves when this build carries every key) */
 
@@ -247,11 +249,69 @@ static void set_count(const Setting *opts, int n) { for (int i = 0; i < ncat; i+
 static void ts_row(void) { const char *v = store_get("torrentServer", ""); set_act(&playBase[14], "__tserver", "Torrent server", v[0] ? "" : "Torrents download on another computer. This TV only");
   if (v[0]) { snprintf(playBase[14].ds, sizeof playBase[14].ds, "%s  \xc2\xb7  %s", v, T("This device only")); playBase[14].raw = 1; } }
 static void ts_closed(void *ud) { (void)ud; play_layout(); S.dirty = 1; }
+static Screen guide_editor;
+static Osk guide_keyboard;
+static char guide_input[1024];
+
+static void guide_editor_close(void) {
+  SDL_StopTextInput();
+  osk_close(&guide_keyboard);
+  app_overlay = NULL;
+}
+static int guide_editor_key(int key) {
+  if (key == K_BACK) { guide_editor_close(); return 1; }
+  if (key == K_RED) { guide_input[0] = 0; return 1; }
+  if (osk_key(&guide_keyboard, key, guide_input, sizeof guide_input) == 2) {
+    if (!xmltv_live_set_url(guide_input)) {
+      toast(T("Enter a full HTTP or HTTPS guide URL"), 3200, NULL);
+      return 1;
+    }
+    guide_editor_close();
+    play_layout();
+    S.dirty = 1;
+    toast(T("XMLTV guide URL saved"), 2200, NULL);
+  }
+  return 1;
+}
+static void guide_editor_text(const char *text) {
+  size_t used = strlen(guide_input), size = strlen(text);
+  if (size < sizeof guide_input - used) memcpy(guide_input + used, text, size + 1);
+}
+static void guide_editor_tick(float dt) { osk_tick(&guide_keyboard, dt); }
+static void guide_editor_draw(void) {
+  const float x = (SB_W - 940) / 2, y = 168;
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(190));
+  gfx_rrect(x, y, 940, 653, 24, RGB(22, 21, 29));
+  text_draw(T("XMLTV guide URL"), x + 52, y + 34, 34, 700, WHITE_A(255), 0, 830, ALIGN_LEFT);
+  gfx_rrect(x + 52, y + 93, 836, 55, 12, WHITE_A(16));
+  const char *shown = guide_input;
+  size_t length = strlen(shown);
+  if (length > 65) shown += length - 65;
+  text_draw(*shown ? shown : "https://example.com/guide.xml", x + 66, y + 106, 24, 500,
+            WHITE_A(*shown ? 255 : 145), 0, 806, ALIGN_LEFT);
+  osk_draw(&guide_keyboard, x + 54, y + 167, 832);
+  text_draw(T("Done to save · Back to cancel · Red to clear"), x + 52, y + 607, 22, 500,
+            WHITE_A(200), 0, 835, ALIGN_LEFT);
+}
+static Screen guide_editor = {
+  .key = guide_editor_key, .tick = guide_editor_tick,
+  .draw = guide_editor_draw, .text = guide_editor_text,
+};
+static void guide_editor_open(void) {
+  snprintf(guide_input, sizeof guide_input, "%s", xmltv_live_url());
+  osk_open_url(&guide_keyboard);
+  SDL_StartTextInput();
+  app_overlay = &guide_editor;
+}
+
 static void play_layout(void) {
   int on = strcmp(store_get("bgTrailer", "true"), "false") != 0, n = 0;
   playS[n++] = playBase[4]; if (best_on() && !home_rows_only()) playS[n++] = playBase[15]; /* (Play from Home: under the best stream, while it is on) */ playS[n++] = playBase[1]; /* (picture size, the next episode card and skip intro: in the Player studio, its row above) */ { const TvCaps *tc = best_caps(); if (tc && tc->dv) playS[n++] = playBase[7]; }
   playS[n++] = playBase[13]; /* torrents: how they connect, where they download, then their USB cache, last */
   ts_row(); playS[n++] = playBase[14];
+  set_act(&playBase[17], "__xmltvGuide", "XMLTV guide URL",
+          xmltv_live_url()[0] ? "Guide configured · OK to edit" : "Add an XMLTV guide for Live TV");
+  playS[n++] = playBase[17];
   iUsb = n; playS[n++] = playBase[5]; /* the USB cache, last */
   set_count(playS, n);
   if (home_edit_available() && !lookList) { /* two rows: the studio on Home (at its far end: Press [yellow] on Home), and every setting as a list (screen readers, an empty Home, a remote without colour keys) */
@@ -452,7 +512,7 @@ static float right_w(const Setting *o, int focused) { /* what sits right of the 
 #define DS_PX 26     /* a setting's description: 26 px on 34 px lines, at most 3 lines */
 #define DS_LH 34.0f
 /* the words under a row: only About's rows and the best stream's (its connection measured) keep them */
-static int keep_ds(const Setting *o) { return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") || !strcmp(o->k, "__tserver") || !strcmp(o->k, "__homeEdit") || !strcmp(o->k, "__pstudio") || (!strncmp(o->k, "adOn_", 5) && !strcmp(store_get(o->k, "true"), "false")); } /* (Home Studio: its one line under it; an addon switched off: whose it is off for) */
+static int keep_ds(const Setting *o) { return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") || !strcmp(o->k, "__tserver") || !strcmp(o->k, "__xmltvGuide") || !strcmp(o->k, "__homeEdit") || !strcmp(o->k, "__pstudio") || (!strncmp(o->k, "adOn_", 5) && !strcmp(store_get(o->k, "true"), "false")); } /* (Home Studio: its one line under it; an addon switched off: whose it is off for) */
 static int ds_lines(const Setting *o) { if (!o->ds[0] || !keep_ds(o)) return 0; int n = text_wrap_count(o->raw ? o->ds : T(o->ds), CLW - 48 - right_w(o, 0), 3, DS_PX, 400, 0); return n < 1 ? 1 : n; }
 static unsigned hash_s(const char *s, unsigned h) { while (*s) h = h * 31 + (unsigned char)*s++; return h; }
 /* what a row draws beside its words, measured once: again when the layout is redone, its value or the language
@@ -598,6 +658,7 @@ static int key(int k) {
       if (!strcmp(op->k, "__trakt")) { qrcard_show_trakt(on_trakt_card, NULL); return 1; }
       if (!strcmp(op->k, "__traktOff")) { trakt_key_clear(); relang(); toast(T("The Trakt id is gone"), 2000, NULL); return 1; }
       if (!strcmp(op->k, "__keys")) { settings_open_keys(); return 1; }
+      if (!strcmp(op->k, "__xmltvGuide")) { guide_editor_open(); return 1; }
       if (!strcmp(op->k, "__tserver")) { qrcard_show_tserver(ts_closed, NULL); return 1; }
       if (!strncmp(op->k, "__prof:", 7)) { int i = (int)(op - cat->opts); if (i >= 0 && i < PROF_MAX + 2 && pcFd[i] > 0) whos_edit_from(op->k + 7, pcFx[i], pcFy[i], pcFd[i]); else whos_edit(op->k + 7); return 1; }
       if (!strcmp(op->k, "__profAdd")) { whos_edit(NULL); return 1; }
