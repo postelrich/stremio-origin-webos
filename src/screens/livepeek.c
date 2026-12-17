@@ -5,6 +5,7 @@
 #include "core/bgtrailer.h"
 #include "core/hproxy.h"
 #include "core/live.h"
+#include "core/xmltv_live.h"
 #include "core/video.h"
 #include "ui/gfx.h"
 #include "ui/img.h"
@@ -27,7 +28,7 @@
 static struct { char id[SB_ID], src[SB_URL_MAX]; Stream st; Item it; int asked, own, quiet, shown, failed, reloads, out, handed; double t0, steadyAt; Tween a; } K; /* handed: given to the player (its own window grows from the box) */ /* out: the picture fading to black before the next channel */
 static Item want; static int wanted; static float boxR = 22; /* boxR: the box's corner radius as last drawn */ static float wx, wy, ww, wh, bx, by, bw, bh; /* the box asked for, the one the picture is placed in */
 
-void lpk_want(const Item *it, float x, float y, float w, float h) { if (it) { want = *it; wanted = 1; wx = x; wy = y; ww = w; wh = h; } }
+void lpk_want(const Item *it, float x, float y, float w, float h) { if (it && !xmltv_live_channel(it->id)) { want = *it; wanted = 1; wx = x; wy = y; ww = w; wh = h; } }
 int lpk_busy(void) { return K.id[0] != 0; }
 int lpk_shown_now(void) { return K.id[0] && K.shown && !K.out && !K.failed && K.a.v > 0.99f; } /* (development: SB_SCRIPT "hunt") */
 /* Back on a channel that grew from its preview: it can go back into the box, and takes its playback back there */

@@ -1,0 +1,29 @@
+# XMLTV Live TV on LG webOS
+
+Origin XMLTV shows channels from an XMLTV guide in **Home → Live TV → All channels → XMLTV Guide**. When you tune in, the TV asks AIOStreams for the scheduled programme, starts at the elapsed position and switches sources as the guide advances. The guide server supplies metadata. The TV connects directly to the chosen video source.
+
+## Install and configure
+
+1. In [Device Manager for webOS](https://github.com/webosbrew/dev-manager-desktop), connect to your rooted TV and use **Apps → Install** to install `dist/tv.stremioorigin.xmltv_1.2.3_arm.ipk`. Its separate app ID leaves your other Origin installations available.
+2. Open **Origin XMLTV**, sign in to Stremio, and enable AIOStreams in that profile. Prefer cached sources for faster channel changes.
+3. Open **Settings → Playback → XMLTV guide URL**. Enter the full HTTP or HTTPS guide address using the LG keyboard, then select **Done**. The dialog also has a **Done** button if the LG keyboard closes by itself. To remove it, clear the field and select **Done**.
+4. Open **Home → Live TV → All channels → XMLTV Guide**. Select a channel to tune in.
+
+The guide can be plain XML or gzip-compressed XML. Programme entries need start and stop times, and a movie or series IMDb ID. Series entries also need season and episode numbers. A guide can provide, for example:
+
+```xml
+<url system="imdb">https://www.imdb.com/title/tt0096697/</url>
+<episode-num system="onscreen">S05E01</episode-num>
+```
+
+Episodes need the **series** IMDb ID. Programmes without a usable ID show a waiting screen. If the next source takes a moment to resolve or a release has a different edit, the channel may briefly pause or land at a slightly different scene.
+
+## Rebuild
+
+Use [the webOS Homebrew ARM SDK](https://www.webosbrew.org/develop/guides/env-setup/), Zig and `ares-package`. Point `SDK` at the ARM sysroot and `ZIG` at the compiler executable.
+
+```sh
+APPID=tv.stremioorigin.xmltv TITLE="Origin XMLTV" tools/package.sh
+```
+
+The guide URL is saved on the TV. Run `tests/xmltv/run.sh` with either desktop SDL2 headers installed or `SDK` set. The tests cover gzip, timezone offsets, IMDb programme identity and changing programmes at the scheduled boundary.

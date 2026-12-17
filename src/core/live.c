@@ -4,6 +4,8 @@
 #include "core/json.h"
 #include "core/net.h"
 #include "core/store.h"
+#include "core/xmltv_live.h"
+#include "screens/board.h"
 #include "screens/player.h"
 #include "screens/livehub.h"
 #include "screens/livepeek.h"
@@ -53,10 +55,22 @@ static void on_cat(ItemList *l, int cached, void *ud) {
   (void)cached; if (cats[i].def.skip && got) sb_catalog_page(&cats[i].def, cats[i].skip, on_page, ctok(i)); /* its next pages (the cached copy too: a fresh one comes only when it differs) */
 }
 void live_refresh(int force) {
-  static CatalogDef all[128]; static unsigned lastSig; int n = sb_home_defs(all, 128), k = 0;
+  static CatalogDef all[128]; static unsigned lastSig, lastGuide; int n = sb_home_defs(all, 128), k = 0;
   unsigned sig = 2166136261u; for (int i = 0; i < n; i++) if (live_type(all[i].type)) for (const char *p = all[i].url; *p; p++) sig = (sig ^ (unsigned char)*p) * 16777619u; /* (the live catalogs the addons offer now) */
-  if (!force && now_s() - catAt < 600 && sig == lastSig) return; /* (asked again every 10 minutes, or at once when the addons changed: one turned off or removed takes its channels with it) */
-  lastSig = sig; catAt = now_s(); catGen++;
+  unsigned guide_version = xmltv_live_revision();
+  if (!force && now_s() - catAt < 600 && sig == lastSig && guide_version == lastGuide) return; /* (asked again every 10 minutes, or at once when the addons changed: one turned off or removed takes its channels with it) */
+  lastSig = sig; lastGuide = guide_version; catAt = now_s(); catGen++;
+  if (xmltv_live_url()[0]) {
+    ItemList items;
+    xmltv_live_catalog(&items);
+    memset(&cats[k].def, 0, sizeof cats[k].def);
+    snprintf(cats[k].def.title, sizeof cats[k].def.title, "XMLTV Guide");
+    cats[k].n = 0;
+    if (items.n) cat_add(k, &items);
+    itemlist_clear(&items);
+    if (ncat < k + 1) ncat = k + 1;
+    k++;
+  }
   for (int i = 0; i < n && k < MAXCAT; i++) if (live_type(all[i].type)) {
     if (k >= ncat || strcmp(cats[k].def.url, all[i].url)) cats[k].n = 0;
     cats[k].def = all[i]; if (ncat < k + 1) ncat = k + 1; /* (a cached answer comes back at once, inside the call) */ sb_catalog_url(all[i].url, all[i].type, 500, on_cat, ctok(k)); k++; }
@@ -303,6 +317,18 @@ void live_start(const Item *it, const Item *from, int nfrom, int zap) {
   if (!it || !it->id[0]) return;
   if (!strcmp(it->id, LIVE_ALL_ID)) return; /* (the caller opens the page) */
   tune_new(it);
+  if (xmltv_live_channel(it->id) && xmltv_live_url()[0]) {
+    live_cancel();
+    SW.on = 0;
+    lpk_away();
+    live_refresh(0);
+    lineup_set(from, nfrom, it->id);
+    played(it);
+    xmltv_live_start(it);
+    hub_playing(it->id);
+    return;
+  }
+  xmltv_live_cancel();
   if (live_reach(it->id) < 0) { toast(T("This channel isn't broadcasting right now"), 2600, LIVE_TOAST); reach_set(it->id, 0); fprintf(stderr, "[live] off air (found before): said, not tried\n"); failed(it->id, "offair", 0); return; } /* (pressed again: tried again) */
   live_refresh(0); lineup_set(from, nfrom, it->id);
   if (remote() && live_remote_play) { played(it); for (int i = 0; i < nline; i++) if (!strcmp(lineup[i].id, it->id)) curLine = i; fprintf(stderr, "[live] to the TV: %s\n", it->name); live_remote_play(it); return; } /* (casting: the TV finds its stream and plays it in its channel player; nothing looked for here) */
@@ -330,7 +356,14 @@ static void recheck_tick(void) { static double t0, lastAt; static int next; doub
   if (now - t0 < 15 || now - lastAt < 2 || next >= ncat) return;
   { extern int hub_on(void); extern float app_idle(void); if (player_open() || hub_on() || app_idle() < 3) return; } /* (only when nothing moves: a list's items are 100-450 ms of work on a TV, never under the grid, a preview or a film) */
   lastAt = now; if (cats[next].def.url[0]) sb_catalog_recheck(cats[next].def.url, cats[next].def.type, 500, on_cat, ctok(next)); next++; }
-void live_tick(void) { recheck_tick();
+void live_tick(void) {
+  unsigned guide_version = xmltv_live_revision();
+  xmltv_live_tick();
+  if (guide_version != xmltv_live_revision()) {
+    live_refresh(0);
+    board_invalidate();
+  }
+  recheck_tick();
   { static int lg = -1; static double at; if (lg < 0) lg = getenv("SB_LIVELOG") != NULL; if (lg && now_s() - at > 2) { at = now_s(); pthread_mutex_lock(&L.mu); fprintf(stderr, "[livelog] search: asked %d peek %d streams %d next %d found %d busy %d done %d tok %u | preview %d\n", L.asked, L.peek, L.ns, L.next, L.found, L.busy, L.done, L.tok, PK.st); pthread_mutex_unlock(&L.mu); } } /* (development) */
   probe_tick(); switch_tick();
   if (waitPic) { if (player_live() || !player_open() || now_s() - waitAt > 15) { waitPic = 0; card.tuning = 0; card.at = now_s(); } } /* the picture runs: tuned */
@@ -372,6 +405,7 @@ void live_start_list(const LiveCh *const *list, int n, int idx, int zap) {
 /* Home's preview: the channel's streams tried as a start would, quietly; what works waits for live_peek_stream (and
    for OK: the channel then opens with it at once). A real start in progress is never taken over */
 void live_peek(const Item *it) {
+  if (it && xmltv_live_channel(it->id)) return;
   if (!it || !it->id[0] || !strcmp(it->id, LIVE_ALL_ID) || !strcmp(PK.id, it->id)) return;
   if (L.asked && !L.peek) return;
   if (!pkKeep || strcmp(pkSkipId, it->id)) { npkSkip = 0; snprintf(pkSkipId, sizeof pkSkipId, "%s", it->id); } /* (a channel focused again: its streams all tried again) */
@@ -429,7 +463,7 @@ static void probe_tick(void) {
     if (f) { Stream fs; pthread_mutex_lock(&PR.mu); fs = PR.s[f - 1]; pthread_mutex_unlock(&PR.mu); found_set(PR.id, &fs); }
     if (f || out) { reach_set(PR.id, f ? 1 : -1); fprintf(stderr, "[live] checked a channel: %s\n", f ? "live" : "off air"); pthread_mutex_lock(&PR.mu); PR.tok++; pthread_mutex_unlock(&PR.mu); PR.on = 0; } return; }
   if (player_open() && !player_live()) return; /* (a channel starting: it goes first) */
-  for (int i = 0; i < npv; i++) { if (live_reach(PV[i].id)) continue; if (!strcmp(PK.id, PV[i].id) || (L.asked && !strcmp(L.it.id, PV[i].id))) continue; /* (being tried already) */
+  for (int i = 0; i < npv; i++) { if (xmltv_live_channel(PV[i].id) || live_reach(PV[i].id)) continue; if (!strcmp(PK.id, PV[i].id) || (L.asked && !strcmp(L.it.id, PV[i].id))) continue; /* (being tried already) */
     pthread_mutex_lock(&PR.mu); PR.tok++; PR.ns = PR.next = PR.found = 0; PR.done = 0; unsigned tok = PR.tok; pthread_mutex_unlock(&PR.mu);
     snprintf(PR.id, sizeof PR.id, "%s", PV[i].id); PR.t0 = now_s(); PR.on = 1;
     sb_streams(PV[i].type, PV[i].id, pr_part, pr_done, (void *)(uintptr_t)tok); break; }

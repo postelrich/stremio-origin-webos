@@ -127,8 +127,12 @@ fi
 
 # ---- the app -------------------------------------------------------------------------------
 echo "== app ($TARGET)"
-OBJS=()
 STAMP="$B/obj/.appid"; if [ "$(cat "$STAMP" 2>/dev/null)" != "$APPID" ]; then rm -f "$B"/obj/*.o; echo "$APPID" > "$STAMP"; fi
+XML_OBJ="$B/obj/yxml.o"
+if [ ! -f "$XML_OBJ" ] || [ "$TP/yxml/yxml.c" -nt "$XML_OBJ" ] || [ "$TP/yxml/yxml.h" -nt "$XML_OBJ" ]; then
+  $CC $OPT -w -I"$TP/yxml" -c "$TP/yxml/yxml.c" -o "$XML_OBJ"
+fi
+OBJS=("$XML_OBJ")
 for f in "$TP"/crypto/*.c; do   # SHA-256, AES, GCM, PBKDF2 (log sharing): small, built beside the app rather than into libtp.a
   o="$B/tp/crypto_$(basename "${f%.c}").o"; if [ ! -f "$o" ] || [ "$f" -nt "$o" ]; then $CC -w $OPT -I$TP/crypto -c "$f" -o "$o"; fi; OBJS+=("$o")
 done

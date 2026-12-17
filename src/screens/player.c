@@ -4,6 +4,8 @@
 #include "screens/board.h"
 #include "core/scrobble.h"
 #include "core/live.h"
+#include "core/xmltv_live.h"
+#include "screens/btrailer.h"
 #include "screens/livepeek.h"
 #include "screens/livehub.h"
 #include "ui/spoil.h"
@@ -120,7 +122,7 @@ static struct {
   int open, closing, live, failed, started; double openedAt;
   char type[16], id[SB_ID], vid[SB_VID], name[256], logo[512], bg[512], poster[512], sname[600], saddon[96], url[SB_URL_MAX], alt[SB_URL_MAX], relay[SB_URL_MAX]; int altTried, p2pRetried, relayOff; char hdrNow[24], hdrTrail[120]; int hdrN; double hdrAt; /* (the HDR mode the TV reported through the film: its changes, for the reports) */ double lastPos; int quiet, adopt, isTrailer, isHls, liveStream, hlsVod; /* liveStream: its HLS playlist has no end (a live broadcast); hlsVod: it has an end (a replay) */
   cJSON *meta; const cJSON *videos; int season, episode; char epTitle[256], year[8], genre[64];
-  struct { int has; char vid[SB_VID], se[32], title[256], thumb[512], ov[600]; } next; int sim; double startAt;
+  struct { int has; char vid[SB_VID], se[32], title[256], thumb[512], ov[600]; } next; int sim; double startAt, scheduledStart; int scheduled;
   struct { int has, tried; double at; char id[16], name[160], poster[400], bg[400], part[64]; } coll; /* a film in a collection: the next one */
   int mode; /* 0 video 1 osd 2 tray 3 prompt */ int row; /* 0 btns 1 bar */ int bIdx;
   struct { const char *id; const char *icon; char lb[48]; int big, nx; float x0, x, y, w, lw; Mo dx; } btns[MAXBTN]; int nbtn, nL;
@@ -239,7 +241,7 @@ static void on_live_pl(int st, const unsigned char *b, size_t n, void *ud) {
 #define LIVE_RELOADS 6
 static double liveRe[LIVE_RELOADS];
 static int live_reload(const char *why) {
-  if (!P.live || P.isTrailer || P.failed || !live_title()) return 0;
+  if (!P.live || P.isTrailer || P.failed || P.scheduled || !live_title()) return 0;
   double now = now_(); int old = 0, recent = 0;
   for (int i = 0; i < LIVE_RELOADS; i++) { if (now - liveRe[i] < 120) recent++; if (liveRe[i] < liveRe[old]) old = i; }
   if (recent >= LIVE_RELOADS) { fprintf(stderr, "[player] live: %s again, %d reloads in 2 min: giving up\n", why, recent); return 0; }
@@ -347,7 +349,17 @@ static void pw_tick(void) { if (!P.pw.on) return; VidState pv = video_state(); d
    counted against this TV (core/best.c). A stream picked by hand keeps its choice: OK tries the next */
 static char autoUrl[SB_URL_MAX], autoVid[SB_VID]; static int autoTries, fmtRefNow; /* fmtRefNow: set by fail_reason (0x100: refused for its format, | the format blamed) */
 static void try_next(void);
-static void fail(const char *t) { if (live_title() && !P.isTrailer && P.open && !P.closing && live_failover(P.id, P.st.url[0] ? P.st.url : P.url)) { fprintf(stderr, "[player] %s: the channel's next stream instead\n", t); video_unload(); P.live = 0; P.quiet = 1; return; } /* a channel: another of its streams first */
+static void fail(const char *t) {
+  if (P.scheduled) {
+    video_unload();
+    P.live = 0;
+    P.started = 0;
+    fmtRefNow = 0;
+    if (xmltv_live_retry_source()) set_status("Trying the next AIOStreams source");
+    else set_status("Playback failed. Waiting for the next program");
+    return;
+  }
+  if (live_title() && !P.isTrailer && P.open && !P.closing && live_failover(P.id, P.st.url[0] ? P.st.url : P.url)) { fprintf(stderr, "[player] %s: the channel's next stream instead\n", t); video_unload(); P.live = 0; P.quiet = 1; return; } /* a channel: another of its streams first */
   fprintf(stderr, "[player] %s | %s %s %s\n", t, P.type, P.id, P.vid); P.failed = 1; if (live_title()) live_reach_set(P.id, -1); /* (a channel that would not play: off air) */ video_unload(); P.live = 0;
   P.canNext = P.st.url[0] && strcmp(P.type, "other") && !P.isTrailer; if (P.canNext) best_skip(P.st.url); /* OK picks the best of the others */
   { int ref = fmtRefNow; fmtRefNow = 0;
@@ -464,6 +476,17 @@ static void mark_watched(void) {
 static char resumeMsg[80];
 static void try_resume(void) {
   if (P.didResume || P.isTrailer) return; P.didResume = 1;
+  if (P.scheduledStart > 0) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    double offset = now.tv_sec + now.tv_nsec / 1e9 - P.scheduledStart;
+    if (dur() > 0 && offset >= dur()) {
+      fail("The AIOStreams source is shorter than the current channel position");
+    } else if (offset > 0.5) {
+      video_seek(offset);
+    }
+    return;
+  }
   if (live_title()) return; /* a broadcast plays from where it is now */
   if (wrong_file()) return; /* (#102: not this film: from its start, the kept place untouched) */
   if (P.startAt < 0) return; /* "Watch from the beginning" */
@@ -2322,7 +2345,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   P.st = *s; snprintf(P.url, sizeof P.url, "%s", s->url); snprintf(P.alt, sizeof P.alt, "%s", nextAlt); nextAlt[0] = 0;
   if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) { hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url); fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url); } /* every request for it carries them */
   char info[700]; sb_stream_info(s, info, sizeof info); snprintf(P.sname, sizeof P.sname, "%s", info); snprintf(P.saddon, sizeof P.saddon, "%s", s->addon);
-  if (!P.isTrailer && strcmp(P.type, "other")) sb_remember_stream(P.id, P.vid, s); /* the torrent itself, resolved again next time */
+  if (!P.isTrailer && !xmltv_live_channel(P.id) && strcmp(P.type, "other")) sb_remember_stream(P.id, P.vid, s); /* the torrent itself, resolved again next time */
   if (!strncmp(P.url, "ytid:", 5)) { /* a YouTube video: found as the trailers are, behind the title art */
     P.resolving = 1; set_status(""); p2pTok++; P.ytTok = trailer_find(NULL, P.url + 5, 0, on_yt, (void *)(uintptr_t)p2pTok); return; }
   if (!strncmp(P.url, "p2p://", 6)) { /* the engine finds the peers and the file while the title art shows how it goes */
@@ -2386,6 +2409,22 @@ void player_title_hint(const Item *it) {
   if (!P.bg[0]) snprintf(P.bg, sizeof P.bg, "%s", it->background[0] ? it->background : it->poster); if (!P.logo[0]) snprintf(P.logo, sizeof P.logo, "%s", it->logo);
 }
 void player_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart) { open_title(type, id); play_stream(s, vid, fromStart ? -1 : 0); }
+int player_scheduled_active(const char *id) {
+  return P.open && !P.closing && P.scheduled && !strcmp(P.id, id);
+}
+void player_scheduled_wait(const Item *channel) {
+  btr_release();
+  player_prepare("tv", channel->id, channel->id, NULL);
+  P.scheduled = 1;
+  player_title_hint(channel);
+  player_status("Reading the XMLTV guide");
+}
+void player_scheduled_play(const Stream *stream, const Item *channel, const char *video, double start) {
+  play_stream(stream, video, 0);
+  P.scheduled = 1;
+  P.scheduledStart = start;
+  player_title_hint(channel);
+}
 /* ---- cast (core/castlink.c): a phone plays a stream here and drives it ---- */
 void player_next_subs(const char *const *urls, const char *const *langs, int n) {
   memset(castSubs, 0, sizeof castSubs); if (n > 16) n = 16;
@@ -2845,6 +2884,14 @@ void player_tick(float dt) {
     if (vs == VID_PLAYING && at_credits() && !P.marked) { mark_watched(); save_progress(1); } /* the credits: watched, everywhere, at once */
     if (vs == VID_PLAYING && now_() - P.lastSave >= 10) save_progress(0);
     if (vs == VID_ENDED && !P.ended && live_reload("the stream ended")) vs = video_state();
+    if (vs == VID_ENDED && !P.ended && P.scheduled) {
+      P.ended = 1;
+      video_unload();
+      P.live = 0;
+      P.started = 0;
+      set_status("Waiting for the next scheduled program");
+      return;
+    }
     if (vs == VID_ENDED && !P.ended) { P.ended = 1; int wf = wrong_file(); if (!wf) scrobble_player_end(video_time(), dur(), 1); save_progress(1); mark_watched(); if (strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false") && P.next.has && !wf) P.endGoAt = now_() + 0.6; else close_player(0, 0); }
     if (P.endGoAt && now_() >= P.endGoAt) { P.endGoAt = 0; go_next(); if (!P.open || P.closing) return; }
     check_prompt();
