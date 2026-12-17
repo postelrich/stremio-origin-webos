@@ -1128,6 +1128,19 @@ int sb_stream_addons(const char *type, const char *vid, char (*names)[96], int m
   if (a) cJSON_ArrayForEach(ad, a) { if (n >= max) break; if (!addon_serves(ad, "stream", type, vid)) continue; copy_str(names[n++], 96, addon_name(ad)); }
   return n;
 }
+int sb_aiostreams_index(const char *type, const char *vid) {
+  if (video_streams(type, vid)) return -1;
+  const cJSON *addon;
+  int index = 0;
+  cJSON_ArrayForEach(addon, sb_addons()) {
+    if (!addon_serves(addon, "stream", type, vid)) continue;
+    const char *id = js_str(js_obj(addon, "manifest"), "id", "");
+    if (strcasestr(id, "aiostreams") || strcasestr(addon_name(addon), "aiostreams"))
+      return index;
+    index++;
+  }
+  return -1;
+}
 /* only >= 0: that one of the addons serving the video (in the user's order), alone */
 static unsigned streams_req(const char *type, const char *vid, int only, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans, void *ud) {
   cJSON *a = sb_addons(); StreamReq *r = calloc(1, sizeof *r); r->tok = ++streamTok; r->part = part; r->done = done; r->ans = ans; r->ud = ud; r->keep = probeNext; copy_str(r->vid, sizeof r->vid, vid);

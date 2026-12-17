@@ -46,6 +46,9 @@ int  player_paused(void);
    commands (1 pause, 2 resume, 3 seek to pos, 4 stop) and the state it is told (0 idle, 1 loading, 2 playing, 3 paused, 4 ended, 5 error) */
 void player_next_subs(const char *const *urls, const char *const *langs, int n);
 void player_next_art(const char *name, const char *poster, const char *bg, const char *logo); /* the next play's title and pictures while its details load (a phone's) */
+int player_scheduled_active(const char *id);
+void player_scheduled_wait(const Item *channel);
+void player_scheduled_play(const Stream *stream, const Item *channel, const char *video, double start);
 void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos);
 void player_next_src(const char *label, int downloaded); /* the next play's source, said top left with the controls (as a torrent's peers): "Direct link · site", "Downloaded on your phone" (downloaded: a check, not a dot); "" none */
 void player_cast(int cmd, double pos);
