@@ -12,7 +12,7 @@
 
 enum {
   FIELD_NONE, FIELD_NAME, FIELD_NUMBER, FIELD_TITLE, FIELD_URL, FIELD_EPISODE,
-  FIELD_SUBTITLE, FIELD_DESCRIPTION, FIELD_CATEGORY, FIELD_IMAGE, FIELD_YEAR, FIELD_RATING
+  FIELD_SUBTITLE, FIELD_DESCRIPTION, FIELD_CATEGORY, FIELD_KEYWORD, FIELD_IMAGE, FIELD_YEAR, FIELD_RATING
 };
 
 struct XmltvParser {
@@ -24,7 +24,7 @@ struct XmltvParser {
   size_t channel_capacity, slot_capacity;
   size_t bytes;
   time_t now;
-  int depth, root, in_channel, in_slot, in_rating, field, subtitle;
+  int depth, root, proxy_categories, in_channel, in_slot, in_rating, field, subtitle;
   int ns_season, ns_episode, screen_season, screen_episode;
   int number_priority;
   char attr[1024], text[1024], system[32], description[768], artwork[512];
@@ -124,10 +124,10 @@ int xmltv_slot_has_category(const GuideSlot *slot, uint16_t category) {
   return 0;
 }
 
-static void add_category(XmltvParser *p) {
+static void add_category(XmltvParser *p, const char *text) {
   XmltvGuide *guide = p->guide;
   char label[sizeof guide->categories[0]];
-  copy_text(label, sizeof label, p->text);
+  copy_text(label, sizeof label, text);
   if (!label[0]) return;
   size_t index = 0;
   while (index < guide->category_count && strcasecmp(guide->categories[index], label)) index++;
@@ -289,7 +289,8 @@ static int token(XmltvParser *p, yxml_ret_t event) {
         else if (p->in_slot && !strcmp(name, "episode-num")) p->field = FIELD_EPISODE;
         else if (p->in_slot && !strcmp(name, "sub-title")) p->field = FIELD_SUBTITLE;
         else if (p->in_slot && !strcmp(name, "desc")) p->field = FIELD_DESCRIPTION;
-        else if (p->in_slot && !strcmp(name, "category")) p->field = FIELD_CATEGORY;
+        else if (p->in_slot && !p->proxy_categories && !strcmp(name, "category")) p->field = FIELD_CATEGORY;
+        else if (p->in_slot && p->proxy_categories && !strcmp(name, "keyword")) p->field = FIELD_KEYWORD;
         else if (p->in_slot && !strcmp(name, "image")) p->field = FIELD_IMAGE;
         else if (p->in_slot && !strcmp(name, "date")) p->field = FIELD_YEAR;
       } else if (p->depth == 4 && p->in_rating && !strcmp(name, "value")) {
@@ -301,7 +302,9 @@ static int token(XmltvParser *p, yxml_ret_t event) {
     case YXML_ATTRVAL: append(p->attr, sizeof p->attr, p->xml.data); break;
     case YXML_ATTREND: {
       const char *attr = p->xml.attr;
-      if (p->depth == 2) {
+      if (p->depth == 1 && !strcmp(attr, "generator-info-name")) {
+        p->proxy_categories = !strcmp(p->attr, "Tunarr XMLTV proxy");
+      } else if (p->depth == 2) {
         if (p->in_channel && !strcmp(attr, "id")) p->channel.key = channel_key(p->attr);
         if (p->in_channel && !strcmp(attr, "number")) channel_number(p, p->attr, 3);
         if (p->in_slot && !strcmp(attr, "channel")) p->slot.channel = channel_key(p->attr);
@@ -340,7 +343,12 @@ static int token(XmltvParser *p, yxml_ret_t event) {
           if (!p->slot.subtitle[0]) copy_text(p->slot.subtitle, sizeof p->slot.subtitle, p->text);
         } else if (p->field == FIELD_DESCRIPTION && !p->description[0])
           copy_text(p->description, sizeof p->description, p->text);
-        else if (p->field == FIELD_CATEGORY) add_category(p);
+        else if (p->field == FIELD_CATEGORY) add_category(p, p->text);
+        else if (p->field == FIELD_KEYWORD) {
+          static const char prefix[] = "origin:category:";
+          if (!strncmp(p->text, prefix, sizeof prefix - 1))
+            add_category(p, p->text + sizeof prefix - 1);
+        }
         else if (p->field == FIELD_IMAGE && !p->artwork[0] && web_url(p->text))
           copy_text(p->artwork, sizeof p->artwork, p->text);
         else if (p->field == FIELD_YEAR && strspn(p->text, "0123456789") >= 4)

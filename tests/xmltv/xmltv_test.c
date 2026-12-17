@@ -171,10 +171,38 @@ static XmltvGuide *parse_gzip(void) {
   return xmltv_parse_finish(download.parser, 1);
 }
 
+static void check_proxy_categories(void) {
+  static const char proxy_xml[] =
+    "<tv generator-info-name=\"Tunarr XMLTV proxy\">"
+    "<channel id=\"movie\"><display-name>1 Movies</display-name></channel>"
+    "<channel id=\"series\"><display-name>2 Series</display-name></channel>"
+    "<channel id=\"kids\"><display-name>3 Kids</display-name></channel>"
+    "<programme channel=\"movie\" start=\"20261218010000 +0000\" stop=\"20261218013000 +0000\">"
+    "<category>Action</category><category>movie</category><keyword>origin:category:movie</keyword></programme>"
+    "<programme channel=\"series\" start=\"20261218010000 +0000\" stop=\"20261218013000 +0000\">"
+    "<category>Kids</category><category>Comedy</category><keyword>cartoon</keyword></programme>"
+    "<programme channel=\"kids\" start=\"20261218010000 +0000\" stop=\"20261218013000 +0000\">"
+    "<category>Kids</category><category>Animation</category><keyword>origin:category:kids</keyword></programme>"
+    "</tv>";
+  XmltvParser *parser = xmltv_parse_new(now);
+  assert(parser && xmltv_parse_feed(parser, (const unsigned char *)proxy_xml, sizeof proxy_xml - 1));
+  XmltvGuide *proxy = xmltv_parse_finish(parser, 1);
+  assert(proxy && proxy->category_count == 2);
+  assert(!strcmp(proxy->categories[0], "movie") && !strcmp(proxy->categories[1], "kids"));
+  const GuideSlot *movie = xmltv_guide_now(proxy, proxy->channels[0].key, now);
+  const GuideSlot *series = xmltv_guide_now(proxy, proxy->channels[1].key, now);
+  const GuideSlot *kids = xmltv_guide_now(proxy, proxy->channels[2].key, now);
+  assert(movie && movie->categories[0] == 1 && !movie->categories[1]);
+  assert(series && !series->categories[0]);
+  assert(kids && kids->categories[0] == 2 && !kids->categories[1]);
+  xmltv_guide_free(proxy);
+}
+
 int main(void) {
   assert(xmltv_live_set_url("https://example.com/x.xml?a=2") && xmltv_live_set_url(""));
   assert(!xmltv_live_set_url("file:///etc/passwd") && !xmltv_live_set_url("http://?"));
   now = first_start + 100;
+  check_proxy_categories();
   guide = parse_gzip();
   assert(guide && guide->channel_count == 2 && guide->slot_count == 4);
   assert(!strcmp(guide->channels[0].name, "Example & Co."));
