@@ -76,6 +76,7 @@ void plat_window_size(int *w, int *h, Uint32 *flags) { *w = 1920; *h = 1080; *fl
 int plat_map_key(const SDL_KeyboardEvent *e) {
   switch (e->keysym.scancode) {
     case SDL_WEBOS_SCANCODE_BACK: return K_BACK;
+    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return K_OK;
     case SDL_WEBOS_SCANCODE_RED: return K_RED; case SDL_WEBOS_SCANCODE_GREEN: return K_GREEN;
     case SDL_WEBOS_SCANCODE_YELLOW: return K_YELLOW; case SDL_WEBOS_SCANCODE_BLUE: return K_BLUE;
     case SDL_WEBOS_SCANCODE_CH_UP: return K_CH_UP; case SDL_WEBOS_SCANCODE_CH_DOWN: return K_CH_DOWN;

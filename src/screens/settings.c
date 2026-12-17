@@ -21,7 +21,6 @@
 #include "core/i18n.h"
 #include "core/store.h"
 #include "core/xmltv_live.h"
-#include "ui/osk.h"
 #include "core/p2p.h"
 #include "core/json.h"
 #include "core/best.h"
@@ -249,59 +248,124 @@ static void set_count(const Setting *opts, int n) { for (int i = 0; i < ncat; i+
 static void ts_row(void) { const char *v = store_get("torrentServer", ""); set_act(&playBase[14], "__tserver", "Torrent server", v[0] ? "" : "Torrents download on another computer. This TV only");
   if (v[0]) { snprintf(playBase[14].ds, sizeof playBase[14].ds, "%s  \xc2\xb7  %s", v, T("This device only")); playBase[14].raw = 1; } }
 static void ts_closed(void *ud) { (void)ud; play_layout(); S.dirty = 1; }
+enum { GUIDE_INPUT, GUIDE_DONE, GUIDE_CANCEL };
 static Screen guide_editor;
-static Osk guide_keyboard;
+static int guide_focus, guide_editing;
 static char guide_input[1024];
 
-static void guide_editor_close(void) {
+static void guide_editor_stop_input(void) {
+  if (!guide_editing) return;
+  guide_editing = 0;
   SDL_StopTextInput();
-  osk_close(&guide_keyboard);
+}
+
+static void guide_editor_close(void) {
+  guide_editor_stop_input();
   app_overlay = NULL;
 }
+
+static void guide_editor_save(void) {
+  if (!xmltv_live_set_url(guide_input)) {
+    guide_editor_stop_input();
+    guide_focus = GUIDE_INPUT;
+    toast(T("Enter a full HTTP or HTTPS guide URL"), 3200, NULL);
+    return;
+  }
+  guide_editor_close();
+  play_layout();
+  S.dirty = 1;
+  toast(T("XMLTV guide URL saved"), 2200, NULL);
+}
+
+static void guide_editor_action(int button, int unused) {
+  (void)unused;
+  if (button == GUIDE_DONE) guide_editor_save();
+  else if (button == GUIDE_CANCEL) guide_editor_close();
+  else {
+    guide_focus = GUIDE_DONE;
+    guide_editing = 1;
+    SDL_StartTextInput();
+  }
+}
+
+static void guide_editor_focus(int button, int unused) {
+  (void)unused;
+  guide_focus = button;
+}
+
 static int guide_editor_key(int key) {
-  if (key == K_BACK) { guide_editor_close(); return 1; }
-  if (key == K_RED) { guide_input[0] = 0; return 1; }
-  if (osk_key(&guide_keyboard, key, guide_input, sizeof guide_input) == 2) {
-    if (!xmltv_live_set_url(guide_input)) {
-      toast(T("Enter a full HTTP or HTTPS guide URL"), 3200, NULL);
-      return 1;
-    }
-    guide_editor_close();
-    play_layout();
-    S.dirty = 1;
-    toast(T("XMLTV guide URL saved"), 2200, NULL);
+  if (key == K_OK) {
+    guide_editor_action(guide_editing ? GUIDE_DONE : guide_focus, 0);
+  } else if (key == K_BACK || key == K_DOWN) {
+    if (guide_editing) {
+      guide_editor_stop_input();
+      guide_focus = GUIDE_DONE;
+    } else if (key == K_BACK) guide_editor_close();
+    else guide_focus = GUIDE_DONE;
+  } else if (key == K_UP) {
+    guide_editor_stop_input();
+    guide_focus = GUIDE_INPUT;
+  } else if (key == K_LEFT || key == K_RIGHT) {
+    guide_editor_stop_input();
+    guide_focus = key == K_LEFT ? GUIDE_DONE : GUIDE_CANCEL;
+  } else if (key == K_RED) {
+    guide_input[0] = 0;
   }
   return 1;
 }
+
 static void guide_editor_text(const char *text) {
-  size_t used = strlen(guide_input), size = strlen(text);
-  if (size < sizeof guide_input - used) memcpy(guide_input + used, text, size + 1);
+  if (!guide_editing) return;
+  size_t used = strlen(guide_input);
+  if (!strcmp(text, "\b")) {
+    if (used) {
+      do { used--; } while (used && ((unsigned char)guide_input[used] & 0xc0) == 0x80);
+      guide_input[used] = 0;
+    }
+    return;
+  }
+  size_t size = strcspn(text, "\r\n");
+  if (size >= sizeof guide_input - used) {
+    toast(T("The guide URL is too long"), 2000, NULL);
+    return;
+  }
+  memcpy(guide_input + used, text, size);
+  guide_input[used + size] = 0;
+  if (text[size]) guide_editor_save();
 }
-static void guide_editor_tick(float dt) { osk_tick(&guide_keyboard, dt); }
+
 static void guide_editor_draw(void) {
-  const float x = (SB_W - 940) / 2, y = 168;
+  const float x = (SB_W - 940) / 2, y = 160;
   gfx_rect(0, 0, SB_W, SB_H, BLACK_A(190));
-  gfx_rrect(x, y, 940, 653, 24, RGB(22, 21, 29));
-  text_draw(T("XMLTV guide URL"), x + 52, y + 34, 34, 700, WHITE_A(255), 0, 830, ALIGN_LEFT);
-  gfx_rrect(x + 52, y + 93, 836, 55, 12, WHITE_A(16));
+  hit_shield(0, 0, SB_W, SB_H);
+  gfx_rrect(x, y, 940, 278, 24, RGB(22, 21, 29));
+  text_draw(T("XMLTV guide URL"), x + 52, y + 32, 34, 700, WHITE_A(255), 0, 830, ALIGN_LEFT);
+  gfx_rrect(x + 52, y + 90, 836, 55, 12, WHITE_A(guide_focus == GUIDE_INPUT ? 34 : 16));
+  hit_add(x + 52, y + 90, 836, 55, guide_editor_focus, guide_editor_action, GUIDE_INPUT, 0);
   const char *shown = guide_input;
   size_t length = strlen(shown);
   if (length > 65) shown += length - 65;
-  text_draw(*shown ? shown : "https://example.com/guide.xml", x + 66, y + 106, 24, 500,
+  text_draw(*shown ? shown : "https://example.com/guide.xml", x + 66, y + 103, 24, 500,
             WHITE_A(*shown ? 255 : 145), 0, 806, ALIGN_LEFT);
-  osk_draw(&guide_keyboard, x + 54, y + 167, 832);
-  text_draw(T("Done to save · Back to cancel · Red to clear"), x + 52, y + 607, 22, 500,
-            WHITE_A(200), 0, 835, ALIGN_LEFT);
+  const char *labels[] = { T("Done"), T("Cancel") };
+  for (int i = 0; i < 2; i++) {
+    int button = GUIDE_DONE + i, focused = guide_focus == button;
+    float bx = x + 52 + i * 172;
+    gfx_rrect(bx, y + 164, 152, 52, 12, focused ? ACC : WHITE_A(16));
+    text_draw(labels[i], bx + 76, y + 176, 24, 700, focused ? ACC_FG : WHITE_A(230), 0, 146, ALIGN_CENTER);
+    hit_add(bx, y + 164, 152, 52, guide_editor_focus, guide_editor_action, button, 0);
+  }
+  text_draw(T("Red to clear"), x + 52, y + 230, 22, 500, WHITE_A(200), 0, 835, ALIGN_LEFT);
 }
+
 static Screen guide_editor = {
-  .key = guide_editor_key, .tick = guide_editor_tick,
-  .draw = guide_editor_draw, .text = guide_editor_text,
+  .key = guide_editor_key, .draw = guide_editor_draw, .text = guide_editor_text,
 };
+
 static void guide_editor_open(void) {
   snprintf(guide_input, sizeof guide_input, "%s", xmltv_live_url());
-  osk_open_url(&guide_keyboard);
-  SDL_StartTextInput();
   app_overlay = &guide_editor;
+  guide_editor_action(GUIDE_INPUT, 0);
 }
 
 static void play_layout(void) {

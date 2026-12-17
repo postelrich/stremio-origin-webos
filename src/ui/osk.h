@@ -4,9 +4,8 @@
 #define SB_OSK_H
 #include "core/anim.h"
 #include "core/app.h"
-typedef struct { int r, c, shift, open, url; Tween a; Tween fx, fy, fw; int shown; Nudge nudge; } Osk;
+typedef struct { int r, c, shift, open; Tween a; Tween fx, fy, fw; int shown; Nudge nudge; } Osk;
 void osk_open(Osk *k);
-void osk_open_url(Osk *k);
 void osk_close(Osk *k);
 /* keys: 1 handled; typed text appended to buf (cap), Backspace removes, OK on Done returns 2 */
 int  osk_key(Osk *k, int key, char *buf, size_t cap);
