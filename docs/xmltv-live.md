@@ -4,7 +4,7 @@ Origin XMLTV shows channels from an XMLTV guide in **Home → Live TV → All ch
 
 ## Install and configure
 
-1. In [Device Manager for webOS](https://github.com/webosbrew/dev-manager-desktop), connect to your rooted TV and use **Apps → Install** to install `dist/tv.stremioorigin.xmltv_1.2.2_arm.ipk`. Its separate app ID leaves your other Origin installations available.
+1. In [Device Manager for webOS](https://github.com/webosbrew/dev-manager-desktop), connect to your rooted TV and use **Apps → Install** to install `dist/tv.stremioorigin.xmltv_1.2.3_arm.ipk`. Its separate app ID leaves your other Origin installations available.
 2. Open **Origin XMLTV**, sign in to Stremio, and enable AIOStreams in that profile. Prefer cached sources for faster channel changes.
 3. Open **Settings → Playback → XMLTV guide URL**. Enter the full HTTP or HTTPS guide address using the LG keyboard, then select **Done**. The dialog also has a **Done** button if the LG keyboard closes by itself. To remove it, clear the field and select **Done**.
 4. Open **Home → Live TV → All channels → XMLTV Guide**. Select a channel to tune in.

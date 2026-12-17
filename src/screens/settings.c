@@ -279,6 +279,7 @@ static void guide_editor_save(void) {
 
 static void guide_editor_action(int button, int unused) {
   (void)unused;
+  if (app_overlay != &guide_editor) return;
   if (button == GUIDE_DONE) guide_editor_save();
   else if (button == GUIDE_CANCEL) guide_editor_close();
   else {
@@ -295,7 +296,7 @@ static void guide_editor_focus(int button, int unused) {
 
 static int guide_editor_key(int key) {
   if (key == K_OK) {
-    guide_editor_action(guide_editing ? GUIDE_DONE : guide_focus, 0);
+    guide_editor_action(guide_focus, 0);
   } else if (key == K_BACK || key == K_DOWN) {
     if (guide_editing) {
       guide_editor_stop_input();
@@ -335,6 +336,8 @@ static void guide_editor_text(const char *text) {
 }
 
 static void guide_editor_draw(void) {
+  /* Origin still draws previously seen overlays for their closing animations. */
+  if (app_overlay != &guide_editor) return;
   const float x = (SB_W - 940) / 2, y = 160;
   gfx_rect(0, 0, SB_W, SB_H, BLACK_A(190));
   hit_shield(0, 0, SB_W, SB_H);
