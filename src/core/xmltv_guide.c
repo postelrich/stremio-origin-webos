@@ -11,7 +11,7 @@
 #define CHANNEL_LIMIT 1000
 #define SLOT_LIMIT 100000
 
-enum { FIELD_NONE, FIELD_NAME, FIELD_URL, FIELD_EPISODE, FIELD_SUBTITLE };
+enum { FIELD_NONE, FIELD_NAME, FIELD_TITLE, FIELD_URL, FIELD_EPISODE, FIELD_SUBTITLE };
 
 struct XmltvParser {
   yxml_t xml;
@@ -85,7 +85,10 @@ static void copy_text(char *out, size_t size, const char *text) {
   while (isspace((unsigned char)*text)) text++;
   size_t n = strlen(text);
   while (n && isspace((unsigned char)text[n - 1])) n--;
-  if (n >= size) return;
+  if (n >= size) {
+    n = size - 1;
+    while (n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
+  }
   memcpy(out, text, n);
   out[n] = 0;
 }
@@ -175,7 +178,7 @@ static int add_slot(XmltvParser *p) {
   XmltvGuide *guide = p->guide;
   GuideSlot *slot = &p->slot;
   if (!slot->channel || !slot->start || slot->stop <= slot->start ||
-      slot->stop <= p->now || difftime(slot->start, p->now) > 2 * 86400 ||
+      difftime(p->now, slot->stop) >= 86400 || difftime(slot->start, p->now) > 2 * 86400 ||
       guide->slot_count >= SLOT_LIMIT) return 1;
 
   /* Both formats are commonly emitted. Prefer the actual season and episode
@@ -191,6 +194,8 @@ static int add_slot(XmltvParser *p) {
     guide->slots = slots;
     p->slot_capacity = capacity;
   }
+  if (!guide->slot_count || slot->start < guide->first_start) guide->first_start = slot->start;
+  if (slot->stop > guide->last_stop) guide->last_stop = slot->stop;
   guide->slots[guide->slot_count++] = *slot;
   return 1;
 }
@@ -213,6 +218,7 @@ static int token(XmltvParser *p, yxml_ret_t event) {
         p->text[0] = p->system[0] = 0;
         p->field = FIELD_NONE;
         if (p->in_channel && !strcmp(name, "display-name")) p->field = FIELD_NAME;
+        else if (p->in_slot && !strcmp(name, "title")) p->field = FIELD_TITLE;
         else if (p->in_slot && !strcmp(name, "url")) p->field = FIELD_URL;
         else if (p->in_slot && !strcmp(name, "episode-num")) p->field = FIELD_EPISODE;
         else if (p->in_slot && !strcmp(name, "sub-title")) p->field = FIELD_SUBTITLE;
@@ -242,11 +248,16 @@ static int token(XmltvParser *p, yxml_ret_t event) {
       if (p->depth == 3) {
         if (p->field == FIELD_NAME && !p->channel.name[0])
           copy_text(p->channel.name, sizeof p->channel.name, p->text);
+        else if (p->field == FIELD_TITLE && !p->slot.title[0])
+          copy_text(p->slot.title, sizeof p->slot.title, p->text);
         else if (p->field == FIELD_URL) {
           if (imdb_system(p->system) || strstr(p->text, "imdb.com/title/"))
             read_imdb(p->slot.imdb, sizeof p->slot.imdb, p->text);
         } else if (p->field == FIELD_EPISODE) episode(p);
-        else if (p->field == FIELD_SUBTITLE && p->text[0]) p->subtitle = 1;
+        else if (p->field == FIELD_SUBTITLE && p->text[0]) {
+          p->subtitle = 1;
+          if (!p->slot.subtitle[0]) copy_text(p->slot.subtitle, sizeof p->slot.subtitle, p->text);
+        }
         p->field = FIELD_NONE;
       } else if (p->depth == 2 && ((p->in_channel && !add_channel(p)) ||
                                    (p->in_slot && !add_slot(p)))) return 0;
@@ -277,11 +288,25 @@ int xmltv_parse_feed(XmltvParser *parser, const unsigned char *data, size_t size
   return 1;
 }
 
+static int slot_order(const void *a, const void *b) {
+  const GuideSlot *left = a, *right = b;
+  if (left->channel != right->channel) return left->channel < right->channel ? -1 : 1;
+  if (left->start != right->start) return left->start < right->start ? -1 : 1;
+  if (left->stop != right->stop) return left->stop < right->stop ? -1 : 1;
+  int identity = strcmp(left->imdb, right->imdb);
+  if (identity) return identity;
+  if (left->season != right->season) return left->season < right->season ? -1 : 1;
+  if (left->episode != right->episode) return left->episode < right->episode ? -1 : 1;
+  return strcmp(left->title, right->title);
+}
+
 XmltvGuide *xmltv_parse_finish(XmltvParser *parser, int complete) {
   XmltvGuide *guide = parser->guide;
   if (!complete || yxml_eof(&parser->xml) != YXML_OK || !parser->root) {
     xmltv_guide_free(guide);
     guide = NULL;
+  } else if (guide->slot_count > 1) {
+    qsort(guide->slots, guide->slot_count, sizeof *guide->slots, slot_order);
   }
   free(parser);
   return guide;
@@ -294,13 +319,31 @@ void xmltv_guide_free(XmltvGuide *guide) {
   free(guide);
 }
 
-const GuideSlot *xmltv_guide_now(const XmltvGuide *guide, uint64_t channel, time_t now) {
-  if (!guide) return NULL;
-  const GuideSlot *best = NULL;
-  for (size_t i = 0; i < guide->slot_count; i++) {
-    const GuideSlot *slot = &guide->slots[i];
-    if (slot->channel == channel && slot->start <= now && now < slot->stop &&
-        (!best || slot->start > best->start)) best = slot;
+static size_t channel_bound(const XmltvGuide *guide, uint64_t channel, int upper) {
+  size_t left = 0, right = guide->slot_count;
+  while (left < right) {
+    size_t mid = left + (right - left) / 2;
+    uint64_t key = guide->slots[mid].channel;
+    if (key < channel || (upper && key == channel)) left = mid + 1;
+    else right = mid;
   }
-  return best;
+  return left;
+}
+
+const GuideSlot *xmltv_guide_channel_slots(const XmltvGuide *guide, uint64_t channel, size_t *count) {
+  *count = 0;
+  if (!guide || !guide->slot_count) return NULL;
+  size_t first = channel_bound(guide, channel, 0);
+  *count = channel_bound(guide, channel, 1) - first;
+  return *count ? guide->slots + first : NULL;
+}
+
+const GuideSlot *xmltv_guide_now(const XmltvGuide *guide, uint64_t channel, time_t now) {
+  size_t count;
+  const GuideSlot *slots = xmltv_guide_channel_slots(guide, channel, &count);
+  for (size_t i = count; i > 0; i--) {
+    const GuideSlot *slot = &slots[i - 1];
+    if (slot->start <= now && now < slot->stop) return slot;
+  }
+  return NULL;
 }

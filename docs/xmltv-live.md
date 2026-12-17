@@ -9,6 +9,12 @@ Origin XMLTV shows channels from an XMLTV guide in **Home → Live TV → All ch
 3. Open **Settings → Playback → XMLTV guide URL**. Enter the full HTTP or HTTPS guide address using the LG keyboard, then select **Done**. The dialog also has a **Done** button if the LG keyboard closes by itself. To remove it, clear the field and select **Done**.
 4. Open **Home → Live TV → All channels → XMLTV Guide**. Select a channel to tune in.
 
+## Browse the schedule
+
+From **All channels**, press **Blue** or select **Programme guide**. The timeline starts around the current time. Use **Up/Down** to select a channel and **Left/Right** to browse its programmes. Use **CH +/−** to move between available days and **Green** to jump to now. **OK** tunes into the channel at its current live position. **Back** returns to the channel list.
+
+The timeline displays the titles and episode names supplied by the feed. Origin keeps up to one day of recent listings and two days of upcoming listings. Scheduled entries can appear in the guide before an IMDb match is available.
+
 The guide can be plain XML or gzip-compressed XML. Programme entries need start and stop times, and a movie or series IMDb ID. Series entries also need season and episode numbers. A guide can provide, for example:
 
 ```xml

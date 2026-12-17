@@ -1,5 +1,4 @@
 #include "core/xmltv_live.h"
-#include "core/xmltv_guide.h"
 #include "core/net.h"
 #include "core/store.h"
 #include "platform/plat.h"
@@ -63,14 +62,18 @@ int xmltv_live_set_url(const char *url) {
 
 unsigned xmltv_live_revision(void) { return revision; }
 
-static uint64_t key_from_id(const char *id) {
+uint64_t xmltv_live_channel_key(const char *id) {
   if (!id || strncmp(id, PREFIX, sizeof PREFIX - 1)) return 0;
   const char *key = id + sizeof PREFIX - 1;
   if (strlen(key) != 16 || strspn(key, "0123456789abcdef") != 16) return 0;
   return strtoull(key, NULL, 16);
 }
 
-int xmltv_live_channel(const char *id) { return key_from_id(id) != 0; }
+int xmltv_live_channel(const char *id) { return xmltv_live_channel_key(id) != 0; }
+
+const XmltvGuide *xmltv_live_guide(void) {
+  return !strcmp(xmltv_live_url(), configured) ? guide : NULL;
+}
 
 void xmltv_live_catalog(ItemList *items) {
   memset(items, 0, sizeof *items);
@@ -280,7 +283,7 @@ static void select_slot(const GuideSlot *slot) {
 void xmltv_live_start(const Item *channel) {
   xmltv_live_cancel();
   tune.channel = *channel;
-  tune.key = key_from_id(channel->id);
+  tune.key = xmltv_live_channel_key(channel->id);
   time_t now = time(NULL);
   tune.check_at = now;
   select_slot(xmltv_guide_now(guide, tune.key, now));

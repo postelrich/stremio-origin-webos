@@ -2,17 +2,23 @@
 
 #define time test_time
 #include "core/xmltv_live.c"
+#include "screens/liveguide.c"
 #undef time
 
 static const char xml[] =
   "<?xml version=\"1.0\"?><!DOCTYPE tv SYSTEM \"xmltv.dtd\">"
   "<tv><channel id=\"example.1\"><display-name>Example &amp; Co.</display-name></channel>"
+  "<channel id=\"example.2\"><display-name>Other channel</display-name></channel>"
+  "<programme channel=\"example.2\" start=\"20261219010000 +0000\" stop=\"20261219020000 +0000\">"
+  "<title>Tomorrow show</title></programme>"
+  "<programme channel=\"example.1\" start=\"20261218013000 +0000\" stop=\"20261218030000 +0000\">"
+  "<title>Example movie</title><url>https://www.imdb.com/title/tt7654321/</url></programme>"
   "<programme channel=\"example.1\" start=\"20261217200000 -0500\" stop=\"20261217203000 -0500\">"
   "<title>Example show</title><sub-title>Episode</sub-title>"
   "<url system=\"imdb\">https://www.imdb.com/title/tt1234567/</url>"
   "<episode-num system=\"xmltv_ns\">0/2.3/22.</episode-num></programme>"
-  "<programme channel=\"example.1\" start=\"20261218013000 +0000\" stop=\"20261218030000 +0000\">"
-  "<title>Example movie</title><url>https://www.imdb.com/title/tt7654321/</url></programme></tv>";
+  "<programme channel=\"example.1\" start=\"20261218003000 +0000\" stop=\"20261218010000 +0000\">"
+  "<title>Past programme</title></programme></tv>";
 static const time_t first_start = 1797555600;
 static time_t now;
 static int open, plays, requests;
@@ -58,6 +64,49 @@ unsigned sb_streams_one(const char *type, const char *video, int index,
   return 1;
 }
 
+/* The guide's draw path uses Origin's native UI. Keep the host test independent of GL. */
+uint32_t ACC, ACC2, ACC_FG;
+const char *T(const char *text) { return text; }
+void sound_focus(void) {}
+void app_fmt_hm(int h, int m, char *out, size_t cap) { snprintf(out, cap, "%02d:%02d", h, m); }
+void gfx_rect(float x, float y, float w, float h, uint32_t color) {}
+void gfx_rrect(float x, float y, float w, float h, float radius, uint32_t color) { assert(w > 0 && h > 0); }
+void hit_shield(float x, float y, float w, float h) {}
+void hit_act(float x, float y, float w, float h, HitFn act, int a, int b) {}
+void hit_add(float x, float y, float w, float h, HitFn focus, HitFn act, int a, int b) {}
+float key_hint(float x, float y, int key, const char *label, uint32_t col, int alignRight) { return 120; }
+static int programme_labels;
+float text_draw(const char *text, float x, float y, int px, int weight, uint32_t color,
+                float tracking, float maxW, int align) {
+  if (strstr(text, "Example show") || strstr(text, "Example movie")) programme_labels++;
+  return 0;
+}
+static uint64_t watched_channel;
+static void watch(uint64_t channel) { watched_channel = channel; }
+
+static void check_guide(void) {
+  assert(setenv("TZ", "UTC", 1) == 0);
+  tzset();
+  uint64_t first = guide->channels[0].key, second = guide->channels[1].key;
+  size_t count;
+  const GuideSlot *slots = xmltv_guide_channel_slots(guide, first, &count);
+  assert(count == 3 && !strcmp(slots[0].title, "Past programme") &&
+         !strcmp(slots[1].title, "Example show") && !strcmp(slots[2].title, "Example movie"));
+  assert(!strcmp(slots[1].subtitle, "Episode"));
+  assert(liveguide_open(first, watch));
+  liveguide_draw(1);
+  assert(programme_labels >= 2);
+  assert(liveguide_key(K_RIGHT) && G.cursor == slots[2].start);
+  assert(liveguide_key(K_LEFT) && G.cursor == slots[2].start - 1);
+  assert(liveguide_key(K_GREEN) && G.cursor == now);
+  assert(liveguide_key(K_DOWN) && G.channel == second);
+  assert(liveguide_key(K_CH_UP) && G.cursor == now + 86400);
+  assert(liveguide_key(K_CH_DOWN) && G.cursor == now);
+  assert(liveguide_key(K_UP) && G.channel == first);
+  assert(liveguide_key(K_OK) && watched_channel == first);
+  assert(liveguide_key(K_BACK) && !liveguide_on());
+}
+
 static XmltvGuide *parse_gzip(void) {
   unsigned char encoded[2048];
   z_stream z = {0};
@@ -82,7 +131,7 @@ int main(void) {
   assert(!xmltv_live_set_url("file:///etc/passwd") && !xmltv_live_set_url("http://?"));
   now = first_start + 100;
   guide = parse_gzip();
-  assert(guide && guide->channel_count == 1 && guide->slot_count == 2);
+  assert(guide && guide->channel_count == 2 && guide->slot_count == 4);
   assert(!strcmp(guide->channels[0].name, "Example & Co."));
   const GuideSlot *slot = xmltv_guide_now(guide, guide->channels[0].key, now);
   assert(slot && slot->start == first_start && slot->season == 1 && slot->episode == 4);
@@ -91,6 +140,8 @@ int main(void) {
   Item channel = {0};
   snprintf(channel_id, sizeof channel_id, PREFIX "%016" PRIx64, guide->channels[0].key);
   snprintf(channel.id, sizeof channel.id, "%s", channel_id);
+  strcpy(configured, "https://example.com/guide.xml");
+  check_guide();
   expected_video = "tt1234567:1:4";
   expected_start = first_start;
   xmltv_live_start(&channel);
@@ -110,5 +161,5 @@ int main(void) {
   xmltv_live_cancel();
   assert(!tune.key && !tune.sources);
   xmltv_guide_free(guide);
-  puts("XMLTV gzip, timezone, episode identity, tune-in and program boundary passed");
+  puts("XMLTV guide navigation, gzip, timezone, episode identity, tune-in and programme boundary passed");
 }
