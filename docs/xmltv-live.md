@@ -13,7 +13,9 @@ Origin XMLTV shows channels from an XMLTV guide in **Home → Live TV → All ch
 
 From **All channels**, press **Blue** or select **Programme guide**. The timeline starts around the current time. Use **Up/Down** to select a channel and **Left/Right** to browse its programmes. Use **CH +/−** to move between available days and **Green** to jump to now. **OK** tunes into the channel at its current live position. **Back** returns to the channel list.
 
-The timeline displays the titles and episode names supplied by the feed. Origin keeps up to one day of recent listings and two days of upcoming listings. Scheduled entries can appear in the guide before an IMDb match is available.
+The timeline sorts numbered channels in ascending order and marks programmes by category. Press **Red** or move up from the first row and select **All categories** to open the filter. A category shows channels with a matching programme in the displayed time window. The selected listing shows its description, airtime, episode number and rating when available, with show artwork as a fallback for missing episode art.
+
+Origin keeps up to one day of recent listings and two days of upcoming listings. Scheduled entries can appear in the guide before an IMDb match is available.
 
 The guide can be plain XML or gzip-compressed XML. Programme entries need start and stop times, and a movie or series IMDb ID. Series entries also need season and episode numbers. A guide can provide, for example:
 

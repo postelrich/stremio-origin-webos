@@ -7,14 +7,16 @@
 
 static const char xml[] =
   "<?xml version=\"1.0\"?><!DOCTYPE tv SYSTEM \"xmltv.dtd\">"
-  "<tv><channel id=\"example.1\"><display-name>Example &amp; Co.</display-name></channel>"
-  "<channel id=\"example.2\"><display-name>Other channel</display-name></channel>"
+  "<tv><channel id=\"example.2\"><display-name>10 Other channel</display-name></channel>"
+  "<channel id=\"example.1\"><display-name>Example &amp; Co.</display-name><display-name>2</display-name></channel>"
   "<programme channel=\"example.2\" start=\"20261219010000 +0000\" stop=\"20261219020000 +0000\">"
-  "<title>Tomorrow show</title></programme>"
+  "<title>Tomorrow show</title><category>Comedy</category></programme>"
   "<programme channel=\"example.1\" start=\"20261218013000 +0000\" stop=\"20261218030000 +0000\">"
-  "<title>Example movie</title><url>https://www.imdb.com/title/tt7654321/</url></programme>"
+  "<title>Example movie</title><category>Movie</category><url>https://www.imdb.com/title/tt7654321/</url></programme>"
   "<programme channel=\"example.1\" start=\"20261217200000 -0500\" stop=\"20261217203000 -0500\">"
   "<title>Example show</title><sub-title>Episode</sub-title>"
+  "<desc>An episode &amp; its description.</desc><date>20200101</date><category>Comedy</category><category>comedy</category><category>Drama</category>"
+  "<icon src=\"https://art.example/feed.jpg\"/><rating><value>TV-PG</value></rating>"
   "<url system=\"imdb\">https://www.imdb.com/title/tt1234567/</url>"
   "<episode-num system=\"xmltv_ns\">0/2.3/22.</episode-num></programme>"
   "<programme channel=\"example.1\" start=\"20261218003000 +0000\" stop=\"20261218010000 +0000\">"
@@ -68,6 +70,24 @@ unsigned sb_streams_one(const char *type, const char *video, int index,
 uint32_t ACC, ACC2, ACC_FG;
 const char *T(const char *text) { return text; }
 void sound_focus(void) {}
+double app_now(void) { return 0; }
+static cJSON *test_meta;
+cJSON *sb_meta_cached(const char *type, const char *id) { return test_meta; }
+void sb_meta(const char *type, const char *id, void (*cb)(cJSON *, void *), void *ud) { cb(NULL, ud); }
+void sb_fill_item(Item *item, const cJSON *meta, const char *type) {}
+const char *sb_bg_small(const Item *item, char *url, size_t cap) { return "https://art.example/show.jpg"; }
+const char *sb_poster_of(const Item *item, char *url, size_t cap) { return "https://art.example/poster.jpg"; }
+static int episode_available = 1, feed_available = 1;
+GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit) {
+  if (strstr(url, "/episode.jpg")) return episode_available ? 1 : 0;
+  if (strstr(url, "/feed.jpg")) return feed_available ? 2 : 0;
+  if (strstr(url, "/show.jpg")) return 3;
+  return 0;
+}
+int ph_picture(GLuint tex, float x, float y, float w, float h, float r, uint32_t tint) { return tex != 0; }
+void ph_surface(float x, float y, float w, float h, float r) {}
+int text_draw_wrapped(const char *text, float x, float y, float maxW, int maxLines, int px, int weight,
+                      uint32_t color, float tracking, int align, float line_height) { return 0; }
 void app_fmt_hm(int h, int m, char *out, size_t cap) { snprintf(out, cap, "%02d:%02d", h, m); }
 void gfx_rect(float x, float y, float w, float h, uint32_t color) {}
 void gfx_rrect(float x, float y, float w, float h, float radius, uint32_t color) { assert(w > 0 && h > 0); }
@@ -93,6 +113,21 @@ static void check_guide(void) {
   assert(count == 3 && !strcmp(slots[0].title, "Past programme") &&
          !strcmp(slots[1].title, "Example show") && !strcmp(slots[2].title, "Example movie"));
   assert(!strcmp(slots[1].subtitle, "Episode"));
+  assert(!strcmp(slots[1].description, "An episode & its description."));
+  assert(!strcmp(slots[1].artwork, "https://art.example/feed.jpg"));
+  assert(!strcmp(slots[1].rating, "TV-PG") && !strcmp(slots[1].year, "2020"));
+  assert(slots[1].categories[0] && slots[1].categories[1] && !slots[1].categories[2]);
+  assert(guide->category_count == 3);
+  test_meta = cJSON_Parse("{\"videos\":[{\"id\":\"tt1234567:1:4\",\"thumbnail\":\"https://art.example/episode.jpg\"}]}");
+  assert(test_meta);
+  const cJSON *episode = programme_episode(&slots[1], test_meta);
+  assert(episode && programme_art(&slots[1], test_meta, episode) == 1);
+  episode_available = 0;
+  assert(programme_art(&slots[1], test_meta, episode) == 2);
+  feed_available = 0;
+  assert(programme_art(&slots[1], test_meta, episode) == 3);
+  cJSON_Delete(test_meta);
+  test_meta = NULL;
   assert(liveguide_open(first, watch));
   liveguide_draw(1);
   assert(programme_labels >= 2);
@@ -104,6 +139,16 @@ static void check_guide(void) {
   assert(liveguide_key(K_CH_DOWN) && G.cursor == now);
   assert(liveguide_key(K_UP) && G.channel == first);
   assert(liveguide_key(K_OK) && watched_channel == first);
+  assert(liveguide_key(K_UP) && G.filter_focus);
+  assert(liveguide_key(K_OK) && G.menu_open);
+  assert(liveguide_key(K_DOWN) && liveguide_key(K_OK));
+  assert(G.row_count == 1 && G.channel == first && !strcmp(G.category, "Comedy"));
+  assert(liveguide_key(K_DOWN) && !G.filter_focus);
+  assert(liveguide_key(K_CH_UP) && G.row_count == 1 && G.channel == second);
+  assert(liveguide_key(K_RED) && G.menu_open);
+  assert(liveguide_key(K_BACK) && !G.menu_open && liveguide_on());
+  assert(liveguide_key(K_RED) && liveguide_key(K_UP) && liveguide_key(K_OK));
+  assert(!G.filter && G.row_count == 2);
   assert(liveguide_key(K_BACK) && !liveguide_on());
 }
 
@@ -133,6 +178,7 @@ int main(void) {
   guide = parse_gzip();
   assert(guide && guide->channel_count == 2 && guide->slot_count == 4);
   assert(!strcmp(guide->channels[0].name, "Example & Co."));
+  assert(!strcmp(guide->channels[0].number, "2") && !strcmp(guide->channels[1].number, "10"));
   const GuideSlot *slot = xmltv_guide_now(guide, guide->channels[0].key, now);
   assert(slot && slot->start == first_start && slot->season == 1 && slot->episode == 4);
   assert(!strcmp(slot->imdb, "tt1234567"));

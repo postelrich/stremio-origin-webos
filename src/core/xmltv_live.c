@@ -259,6 +259,8 @@ static void select_slot(const GuideSlot *slot) {
   clear_sources();
   tune.generation++;
   tune.slot = slot ? *slot : (GuideSlot){0};
+  /* The artwork and description belong to the guide, which can be replaced during playback. */
+  tune.slot.artwork = tune.slot.description = NULL;
   player_scheduled_wait(&tune.channel);
   if (!slot) {
     player_status(guide ? "Waiting for the next scheduled program" : "Waiting for the XMLTV guide");
