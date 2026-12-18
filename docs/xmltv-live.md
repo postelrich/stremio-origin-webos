@@ -26,7 +26,7 @@ The guide can be plain XML or gzip-compressed XML. Programme entries need start 
 <episode-num system="onscreen">S05E01</episode-num>
 ```
 
-Episodes need the **series** IMDb ID. Programmes without a usable ID show a waiting screen. If the next source takes a moment to resolve or a release has a different edit, the channel may briefly pause or land at a slightly different scene.
+Episodes need the **series** IMDb ID. Programmes without a usable ID show a waiting screen. Origin looks up sources for the next consecutive programme up to 45 seconds before the cutover and opens the chosen stream when its slot starts. Slow lookups or video startup can still cause a pause. Releases with a different edit can land at a slightly different scene.
 
 ## Rebuild
 
