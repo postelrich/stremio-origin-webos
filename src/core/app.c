@@ -983,6 +983,7 @@ static struct { int on; float x, y; Hit hv; int hasHv; float hx, hy; double move
 /* a platform with no say over its pointer (no plat_pointer_can_hide of its own): the app's pointer goes away after a
    while by itself, as before */
 __attribute__((weak)) int plat_pointer_can_hide(void) { return 1; }
+__attribute__((weak)) int plat_pointer_is_blank(void) { return 0; }
 __attribute__((weak)) int plat_has_color_keys(void) { return 1; } /* the remote has red and green keys: the top bar's rim marks (Android TV asks its input devices) */
 static void ptr_show(void) { PTR.arrowHid = 0; PTR.activeAt = NOW; if (PTR.tvHid) { PTR.tvHid = 0; plat_pointer_visible(1); } if (PTR.on) return; PTR.on = 1; PTR.hasHv = 0; }
 static void ptr_hide(void) { if (!PTR.on) return; PTR.on = 0; PTR.hasHv = 0; }
@@ -1014,10 +1015,17 @@ void app_pointer_move(float x, float y) { if (x == PTR.x && y == PTR.y) return; 
 void app_pointer_button(int down, float x, float y) {
   double now = NOW; PTR.x = x; PTR.y = y;
   if (saver_on()) return; /* the screensaver covers the page: nothing under it is pressed */
-  if (down) { ptr_show(); idle_touch();
+  if (down) { idle_touch();
     if (PTR.okKeyAt && now - PTR.okKeyAt < PTR_DEDUPE) { PTR.eatUp = 1; return; } /* the OK key of this same press came first */
     PTR.clickAt = now;
-    if (player_open()) { ptr_hush(); PTR.down = 4; key_core(K_OK, 1, 0); return; } /* playing: a click is OK */
+    int playing = player_open();
+    if (playing || plat_pointer_is_blank()) {
+      if (playing) ptr_hush();
+      PTR.down = 4;
+      key_core(K_OK, 1, 0);
+      return;
+    }
+    ptr_show();
     const Hit *d = hit_at(x, y); if (!d) return;
     if (d->act) { PTR.down = 3; PTR.act = *d; return; }
     if (d->shield || !d->focus) return;
@@ -1034,7 +1042,7 @@ void app_pointer_button(int down, float x, float y) {
 void app_pointer_wheel(float dx, float dy) { double now = NOW; if (saver_on()) return; if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy)) return; PTR.wheelAt = now; PTR.activeAt = now; idle_touch(); /* (scrolling is use: the pointer stays up) */ int k = dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT; key_core(app_mirror_key(k), 1, 0); key_core(k, 0, 0); }
 void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (player_open()) { ptr_hush(); return; }
   if (PTR.arrowHid) { if (NOW - PTR.arrowAt < PTR_ARROW_WIN) { PTR.tvHid = 1; plat_pointer_visible(0); } /* the TV's pointer woken by the tremble of an arrow press: put away again */
-    else if (PTR.tvHid) { PTR.tvHid = 0; PTR.activeAt = NOW; plat_pointer_visible(1); } /* the hand took the remote: the TV's pointer back (hiding it again here locked it on a TV that sends no movement while it is hidden), the app's own waits for a real movement */
+    else if (PTR.tvHid && !plat_pointer_is_blank()) { PTR.tvHid = 0; PTR.activeAt = NOW; plat_pointer_visible(1); } /* native visibility may need the show notice to resume motion; the blank SDL cursor still gets motion */
     return; }
   ptr_show(); }
 void app_key(int k, int down, int repeat) {

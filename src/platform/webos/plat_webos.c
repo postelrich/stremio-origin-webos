@@ -161,18 +161,38 @@ const char *plat_ui_locale(void) {
   fprintf(stderr, "[i18n] TV language: %s\n", loc[0] ? loc : "(no answer)");
   return loc[0] ? loc : NULL;
 }
-/* the TV's own pointer, shown or hidden with the TV's SDL call for it (SDL_webOSCursorVisibility), looked up as the
-   app runs: a TV without it keeps its pointer to itself (it sleeps on its own, its 485 notice puts the app's away).
-   Never SDL_ShowCursor(SDL_DISABLE): on webOS 4.5 (SDL 2.0.4, 2.0.5) the hidden pointer sent no movement, the only
-   thing that showed it again (#89) */
+/* Older LG SDL builds draw their own cursor and lack the visibility extension.
+   Swap in a blank cursor on those builds so SDL keeps delivering motion (#89). */
 static SDL_bool (*cursorVis)(SDL_bool); static int cursorLooked;
+static SDL_Cursor *blankCursor, *visibleCursor;
+static int cursorBlank;
 int plat_pointer_can_hide(void) {
-  if (!cursorLooked) { cursorLooked = 1; void *me = dlopen(NULL, RTLD_NOW); if (me) *(void **)(&cursorVis) = dlsym(me, "SDL_webOSCursorVisibility");
-    fprintf(stderr, "[ptr] the TV's pointer call: %s\n", cursorVis ? "there" : "not on this TV (the TV's pointer sleeps on its own)"); }
-  return cursorVis != NULL; }
-void plat_pointer_visible(int on) { static int last = -1;
-  if (!plat_pointer_can_hide()) return; cursorVis(on ? SDL_TRUE : SDL_FALSE);
-  if (on != last) { last = on; fprintf(stderr, "[ptr] %s\n", on ? "shown" : "hidden"); } } /* (logged on a change: a hand moving during a film asks it again every second) */
+  if (!cursorLooked) {
+    cursorLooked = 1;
+    *(void **)(&cursorVis) = dlsym(RTLD_DEFAULT, "SDL_webOSCursorVisibility");
+    if (!cursorVis) {
+      const Uint8 zero = 0;
+      blankCursor = SDL_CreateCursor(&zero, &zero, 8, 1, 0, 0);
+    }
+    fprintf(stderr, "[ptr] cursor control: %s\n", cursorVis ? "webOS visibility" : blankCursor ? "SDL cursor swap" : "system");
+  }
+  return cursorVis || blankCursor;
+}
+int plat_pointer_is_blank(void) { return cursorBlank; }
+void plat_pointer_visible(int on) {
+  static int last = -1;
+  if (!plat_pointer_can_hide()) return;
+  if (cursorVis) cursorVis(on ? SDL_TRUE : SDL_FALSE);
+  else if (!on && !cursorBlank) {
+    visibleCursor = SDL_GetCursor();
+    cursorBlank = 1;
+    SDL_SetCursor(blankCursor);
+  } else if (on && cursorBlank) {
+    cursorBlank = 0;
+    SDL_SetCursor(visibleCursor ? visibleCursor : SDL_GetDefaultCursor());
+  }
+  if (on != last) { last = on; fprintf(stderr, "[ptr] %s\n", on ? "shown" : "hidden"); }
+}
 /* the TV's SDL knows the panel without a system service (a refused systemproperty call leaves 4K sets at 1080p) */
 int plat_panel_lines(void) {
   SDL_bool (*res)(int *, int *) = NULL; *(void **)(&res) = dlsym(RTLD_DEFAULT, "SDL_webOSGetPanelResolution");
