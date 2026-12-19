@@ -1,5 +1,4 @@
 #include "core/xmltv_live.h"
-#include "core/xmltv_guide.h"
 #include "core/net.h"
 #include "core/store.h"
 #include "platform/plat.h"
@@ -17,6 +16,7 @@
 #define URL_CAPACITY 1024
 #define GUIDE_REFRESH 300
 #define RETRY_DELAY 15
+#define SOURCE_LOOKAHEAD 45
 
 typedef struct {
   char url[URL_CAPACITY];
@@ -31,6 +31,12 @@ typedef struct {
   int compressed, initialized, ended, failed;
 } Download;
 
+typedef struct {
+  Stream *sources;
+  int count, next, ready;
+  unsigned token;
+} SourceSearch;
+
 static pthread_mutex_t fetch_mutex = PTHREAD_MUTEX_INITIALIZER;
 static Fetch *finished;
 static int fetching;
@@ -38,14 +44,13 @@ static char configured[URL_CAPACITY];
 static XmltvGuide *guide;
 static unsigned revision;
 static time_t fetch_at;
+static unsigned search_token;
 
 static struct {
   Item channel;
   uint64_t key;
-  GuideSlot slot;
-  Stream *sources;
-  int count, next, ready;
-  unsigned generation;
+  GuideSlot slot, upcoming;
+  SourceSearch active, prefetched;
   time_t check_at;
 } tune;
 
@@ -63,14 +68,18 @@ int xmltv_live_set_url(const char *url) {
 
 unsigned xmltv_live_revision(void) { return revision; }
 
-static uint64_t key_from_id(const char *id) {
+uint64_t xmltv_live_channel_key(const char *id) {
   if (!id || strncmp(id, PREFIX, sizeof PREFIX - 1)) return 0;
   const char *key = id + sizeof PREFIX - 1;
   if (strlen(key) != 16 || strspn(key, "0123456789abcdef") != 16) return 0;
   return strtoull(key, NULL, 16);
 }
 
-int xmltv_live_channel(const char *id) { return key_from_id(id) != 0; }
+int xmltv_live_channel(const char *id) { return xmltv_live_channel_key(id) != 0; }
+
+const XmltvGuide *xmltv_live_guide(void) {
+  return !strcmp(xmltv_live_url(), configured) ? guide : NULL;
+}
 
 void xmltv_live_catalog(ItemList *items) {
   memset(items, 0, sizeof *items);
@@ -193,22 +202,17 @@ static void refresh_guide(time_t now) {
   pthread_detach(worker);
 }
 
-static int current(void *ud) {
-  return (unsigned)(uintptr_t)ud == tune.generation &&
-         player_scheduled_active(tune.channel.id);
-}
-
-static void clear_sources(void) {
-  free(tune.sources);
-  tune.sources = NULL;
-  tune.count = tune.next = tune.ready = 0;
+static void clear_sources(SourceSearch *search) {
+  free(search->sources);
+  *search = (SourceSearch){0};
 }
 
 void xmltv_live_cancel(void) {
-  tune.generation++;
   tune.channel.id[0] = 0;
   tune.key = 0;
-  clear_sources();
+  clear_sources(&tune.active);
+  clear_sources(&tune.prefetched);
+  tune.upcoming = (GuideSlot){0};
 }
 
 static void video_id(const GuideSlot *slot, char *video, size_t capacity) {
@@ -219,43 +223,105 @@ static void video_id(const GuideSlot *slot, char *video, size_t capacity) {
 }
 
 static int play_next(time_t now) {
-  if (now < tune.slot.start || now >= tune.slot.stop) return 0;
-  while (tune.next < tune.count) {
-    const Stream *source = &tune.sources[tune.next++];
-    if (source->p2p || (strncmp(source->url, "https://", 8) &&
-                        strncmp(source->url, "http://", 7))) continue;
-    char video[SB_VID];
-    video_id(&tune.slot, video, sizeof video);
-    player_scheduled_play(source, &tune.channel, video, tune.slot.start);
-    return 1;
-  }
-  return 0;
+  SourceSearch *search = &tune.active;
+  if (now < tune.slot.start || now >= tune.slot.stop || search->next >= search->count) return 0;
+  char video[SB_VID];
+  video_id(&tune.slot, video, sizeof video);
+  player_scheduled_play(&search->sources[search->next++], &tune.channel, video, tune.slot.start);
+  return 1;
 }
 
 int xmltv_live_retry_source(void) {
   if (!tune.key || !player_scheduled_active(tune.channel.id) ||
-      tune.next >= tune.count || time(NULL) >= tune.slot.stop) return 0;
-  tune.ready = 1;
+      tune.active.next >= tune.active.count || time(NULL) >= tune.slot.stop) return 0;
+  tune.active.ready = 1;
   return 1;
+}
+
+static SourceSearch *find_search(void *ud) {
+  unsigned token = (unsigned)(uintptr_t)ud;
+  if (!token || !tune.key || !player_scheduled_active(tune.channel.id)) return NULL;
+  if (token == tune.active.token) return &tune.active;
+  if (token == tune.prefetched.token) return &tune.prefetched;
+  return NULL;
 }
 
 static void source_part(StreamGroup *group, int index, void *ud) {
   (void)index;
-  if (!current(ud)) { free(group->items); return; }
-  clear_sources();
-  tune.sources = group->items;
-  tune.count = group->n;
+  SourceSearch *search = find_search(ud);
+  if (!search) { free(group->items); return; }
+  int count = 0;
+  for (int i = 0; i < group->n; i++) {
+    const Stream *source = &group->items[i];
+    if (!source->p2p && (!strncmp(source->url, "https://", 8) || !strncmp(source->url, "http://", 7))) {
+      if (i != count) group->items[count] = *source;
+      count++;
+    }
+  }
+  free(search->sources);
+  search->sources = group->items;
+  search->count = count;
+  search->next = 0;
 }
 
 static void sources_done(int total, void *ud) {
   (void)total;
-  if (current(ud)) tune.ready = 1;
+  SourceSearch *search = find_search(ud);
+  if (search) search->ready = 1;
+}
+
+static int start_search(SourceSearch *search, const GuideSlot *slot) {
+  char video[SB_VID];
+  const char *type = slot->episode ? "series" : "movie";
+  video_id(slot, video, sizeof video);
+  int addon = sb_aiostreams_index(type, video);
+  if (addon < 0) return 0;
+  if (++search_token == 0) search_token++;
+  search->token = search_token;
+  sb_streams_one(type, video, addon, source_part, sources_done, (void *)(uintptr_t)search->token);
+  return 1;
+}
+
+static GuideSlot playback_slot(const GuideSlot *slot) {
+  GuideSlot copy = {0};
+  if (slot) {
+    copy = *slot;
+    /* The artwork and description belong to the replaceable guide. */
+    copy.artwork = copy.description = NULL;
+  }
+  return copy;
+}
+
+static int same_slot(const GuideSlot *slot, const GuideSlot *saved) {
+  if (!slot) return !saved->stop;
+  return slot->start == saved->start && slot->season == saved->season &&
+         slot->episode == saved->episode && !strcmp(slot->imdb, saved->imdb);
+}
+
+static void prefetch_next(time_t now) {
+  const GuideSlot *slot = NULL;
+  if (tune.slot.stop > now && tune.slot.stop - now <= SOURCE_LOOKAHEAD)
+    slot = xmltv_guide_now(guide, tune.key, tune.slot.stop);
+  if (slot && (!slot->imdb[0] || slot->start < tune.slot.stop)) slot = NULL;
+  if (same_slot(slot, &tune.upcoming)) return;
+  clear_sources(&tune.prefetched);
+  tune.upcoming = playback_slot(slot);
+  if (slot) start_search(&tune.prefetched, slot);
 }
 
 static void select_slot(const GuideSlot *slot) {
-  clear_sources();
-  tune.generation++;
-  tune.slot = slot ? *slot : (GuideSlot){0};
+  clear_sources(&tune.active);
+  tune.slot = playback_slot(slot);
+  if (same_slot(slot, &tune.upcoming) && tune.prefetched.token &&
+      (!tune.prefetched.ready || tune.prefetched.count)) {
+    /* Move the request as well as the sources, so a late answer still reaches the player. */
+    tune.active = tune.prefetched;
+    tune.prefetched = (SourceSearch){0};
+  }
+  clear_sources(&tune.prefetched);
+  tune.upcoming = (GuideSlot){0};
+  if (tune.active.ready) return;
+
   player_scheduled_wait(&tune.channel);
   if (!slot) {
     player_status(guide ? "Waiting for the next scheduled program" : "Waiting for the XMLTV guide");
@@ -265,22 +331,17 @@ static void select_slot(const GuideSlot *slot) {
     player_status("This program has no IMDb match. Waiting for the next program");
     return;
   }
-  char video[SB_VID];
-  const char *type = slot->episode ? "series" : "movie";
-  video_id(slot, video, sizeof video);
-  int addon = sb_aiostreams_index(type, video);
-  if (addon < 0) {
+  if (!tune.active.token && !start_search(&tune.active, slot)) {
     player_status("Enable AIOStreams in this Stremio profile");
     return;
   }
   player_status("Finding an AIOStreams source");
-  sb_streams_one(type, video, addon, source_part, sources_done, (void *)(uintptr_t)tune.generation);
 }
 
 void xmltv_live_start(const Item *channel) {
   xmltv_live_cancel();
   tune.channel = *channel;
-  tune.key = key_from_id(channel->id);
+  tune.key = xmltv_live_channel_key(channel->id);
   time_t now = time(NULL);
   tune.check_at = now;
   select_slot(xmltv_guide_now(guide, tune.key, now));
@@ -297,16 +358,18 @@ void xmltv_live_tick(void) {
   }
   if (now >= tune.check_at || before != revision) {
     const GuideSlot *slot = xmltv_guide_now(guide, tune.key, now);
-    if (slot ? slot->start != tune.slot.start || slot->season != tune.slot.season ||
-               slot->episode != tune.slot.episode || strcmp(slot->imdb, tune.slot.imdb)
-             : tune.slot.stop != 0)
-      select_slot(slot);
+    if (!same_slot(slot, &tune.slot)) select_slot(slot);
     else if (slot) tune.slot.stop = slot->stop;
+    prefetch_next(now);
     tune.check_at = now + 5;
-    if (slot && tune.check_at > slot->stop) tune.check_at = slot->stop;
+    if (slot) {
+      time_t prefetch_at = slot->stop - SOURCE_LOOKAHEAD;
+      time_t next_check = now < prefetch_at ? prefetch_at : slot->stop;
+      if (tune.check_at > next_check) tune.check_at = next_check;
+    }
   }
-  if (tune.ready) {
-    tune.ready = 0;
+  if (tune.active.ready) {
+    tune.active.ready = 0;
     if (!play_next(now)) {
       player_scheduled_wait(&tune.channel);
       player_status("No playable AIOStreams source. Waiting for the next program");

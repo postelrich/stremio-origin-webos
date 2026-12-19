@@ -2103,7 +2103,7 @@ void player_key(int k, int down) {
     else if (k == K_UP || k == K_DOWN) { P.mode = 0; show_osd(0); }
     return; }
   if (k == K_YELLOW && live_title() && live_catalogs() > 0 && P.mode != 6 && P.mode != 2) { hub_from_player(); return; } /* the yellow key: the channels over the picture */
-  if (P.mode == 6) { if (k == K_CH_UP || k == K_CH_DOWN) { live_zap(k == K_CH_UP ? 1 : -1); return; } hub_key(k); if (!hub_on()) P.mode = 0; return; } /* the hub has the keys */
+  if (P.mode == 6) { if (!hub_key(k) && (k == K_CH_UP || k == K_CH_DOWN)) { live_zap(k == K_CH_UP ? 1 : -1); return; } if (!hub_on()) P.mode = 0; return; } /* the hub has the keys */
   if (P.mode == 0 && live_title() && P.seekT < 0) { /* a channel: the channel keys switch (the yellow key or the Channels button: the hub), Left / Right bring the controls (nothing to seek); Down as ever */
     if ((k == K_CH_UP || k == K_CH_DOWN) && live_lineup_n() > 1) { live_zap(k == K_CH_UP ? 1 : -1); return; }
     if (k == K_OK && live_catalogs() > 0) { hub_from_player(); return; } /* OK: the channels */

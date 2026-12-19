@@ -1,9 +1,11 @@
 #include "ui/xline.h"
 #include "screens/livehub.h"
+#include "screens/liveguide.h"
 #include "core/app.h"
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/live.h"
+#include "core/xmltv_live.h"
 #include "ui/livewall.h"
 #include "ui/shared.h"
 #include "screens/player.h"
@@ -96,7 +98,7 @@ static const LiveCh *focused(void) { const Tab *t = cur_tab(); return t && H.idx
 
 /* ---- open / close ---- */
 static Screen over = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
-static const Item *over_focused(void) { static Item one; const LiveCh *f = focused(); if (!H.open || H.leaving || H.zone != 0 || !f) return NULL; live_item(f, &one); return &one; } /* held: the channel's menu */
+static const Item *over_focused(void) { static Item one; const LiveCh *f = focused(); if (!H.open || H.leaving || liveguide_on() || H.zone != 0 || !f) return NULL; live_item(f, &one); return &one; } /* held: the channel's menu */
 static void watch(void);
 static void over_open(const Item *it) { (void)it; if (H.open && !H.leaving) watch(); } /* a tap: watch it */
 /* the keys while it is Home's page. Closed (or turned into the one over a channel and closed there), it is no page
@@ -110,6 +112,7 @@ static void preview_place(int on) {
   else { extern void player_reapply_window(void); player_reapply_window(); }
 }
 void hub_open(int inPlayer, const char *playingId) {
+  liveguide_close();
   H.leaving = 0; live_refresh(0); memset(&H.tabPx, 0, sizeof H.tabPx); H.open = 1; H.inPlayer = inPlayer; H.zone = 0; H.ptrHold = 0; H.openAt = app_now(); H.tunedFor = -1;
   snprintf(H.playing, sizeof H.playing, "%s", playingId ? playingId : ""); build(); H.focusAt = app_now();
   tween_set(&H.a, 0); tween_to(&H.a, 1, 0.32f, EASE_CSS_EASEOUT); tween_set(&H.gridY, 0); tween_set(&H.tabX, 0); timer_start(&H.swap, 0.6f);
@@ -131,7 +134,7 @@ static int baseCleared; int gfx_in_target(void);
 uint32_t hub_frame_clear(uint32_t page, int live) { if (!live && hub_covers_page() && lpk_full_a() >= 0.999f) { baseCleared = 0; return RGBA(0, 0, 0, 0); } /* (the channel full screen behind it: see-through) */
   baseCleared = !live && hub_covers_page(); return baseCleared ? RGB(10, 9, 15) : page; } /* (every frame: a film playing under it is cleared see-through, and its base is drawn then) */
 int hub_player_mode(void) { return H.inPlayer; }
-int hub_back(void) { if (H.open && H.zone == 0 && H.ntab) { H.zone = 1; H.okDown = 0; sound_focus(); return 1; } return 0; }
+int hub_back(void) { if (H.open && liveguide_on()) { liveguide_close(); return 1; } if (H.open && H.zone == 0 && H.ntab) { H.zone = 1; H.okDown = 0; sound_focus(); return 1; } return 0; }
 static void open_streams(void) { const LiveCh *f = focused(); if (!f) return; Item it; live_item(f, &it); streams_show_over_player(it.type, it.id, it.name); } /* (held over the picture: its streams' sheet over it all, the picture playing on) */
 void hub_ok_up(void) { if (!H.okDown) return; H.okDown = 0; if (!H.holdFired && H.open && H.zone == 0) watch(); H.holdFired = 0; }
 void hub_playing(const char *id) { snprintf(H.playing, sizeof H.playing, "%s", id ? id : ""); }
@@ -147,8 +150,46 @@ static void watch(void) {
   live_start_list(t->p, t->n, H.idx, H.inPlayer);
   if (H.inPlayer) hub_close(); else { H.leaving = 1; H.leaveAt = app_now(); } /* (from Home: the loader comes over it, its logo flying from the tile) */
 }
+static void watch_from_guide(uint64_t key) {
+  for (int catalog = 0; catalog < live_catalogs(); catalog++) {
+    const LiveCh *channels;
+    int count = live_catalog(catalog, NULL, &channels);
+    for (int row = 0; row < count; row++) {
+      const LiveCh *channel = &channels[row];
+      if (xmltv_live_channel_key(channel->id) != key) continue;
+      if (H.inPlayer && !strcmp(channel->id, H.playing)) {
+        hub_close();
+        return;
+      }
+      Item item;
+      live_item(channel, &item);
+      live_start(&item, NULL, 0, H.inPlayer);
+      if (H.inPlayer) hub_close();
+      else { H.leaving = 1; H.leaveAt = app_now(); }
+      return;
+    }
+  }
+}
+static int open_guide(void) {
+  const LiveCh *channel = focused();
+  uint64_t key = xmltv_live_channel_key(channel ? channel->id : H.playing);
+  if (!liveguide_open(key, watch_from_guide)) return 0;
+  H.okDown = H.holdFired = 0;
+  lpk_away();
+  sound_play(SND_TOGGLE);
+  return 1;
+}
+static void guide_button(int a, int b) {
+  (void)a;
+  (void)b;
+  if (H.open && !H.leaving) open_guide();
+}
 int hub_key(int k) {
-  if (!H.open) return 0; const Tab *tb = cur_tab(); int n = tb ? tb->n : 0;
+  if (!H.open) return 0;
+  if (liveguide_on()) return liveguide_key(k);
+  if (k == K_BLUE && open_guide()) return 1;
+  if (k == K_CH_UP || k == K_CH_DOWN) return 0;
+  const Tab *tb = cur_tab(); int n = tb ? tb->n : 0;
   if (k == K_BACK && H.zone == 0 && H.ntab) { H.zone = 1; H.okDown = 0; sound_focus(); return 1; } /* Back on the channels: up to the catalogs first */
   if (k == K_BACK || (k == K_YELLOW && H.inPlayer)) { hub_close(); return 1; } /* (on the catalogs: away; the yellow key brought it over the picture: it takes it away too) */
   if (k == K_GREEN) { const LiveCh *f = focused(); if (f) { Item one; live_item(f, &one); const Item *it = &one; int on = !live_pinned(it->id); live_pin(it, on); toast(T(on ? "Added to favorites" : "Removed from favorites"), 1600, NULL); sound_play(SND_TOGGLE); build(); } return 1; }
@@ -162,7 +203,6 @@ int hub_key(int k) {
   else if (k == K_DOWN) { if (H.idx + COLS < n) H.idx += COLS; else if (H.idx / COLS < (n - 1) / COLS) H.idx = n - 1; }
   else if (k == K_UP) { if (H.idx >= COLS) H.idx -= COLS; else { H.zone = 1; sound_focus(); return 1; } }
   else if (k == K_OK) { if (H.inPlayer) { if (!H.okDown) { H.okDown = 1; H.holdFired = 0; H.okAt = app_now(); } } else watch(); return 1; } /* (over the picture: a tap or a hold, decided as OK is let go) */
-  else if (k == K_CH_UP || k == K_CH_DOWN) return 0; /* (the player switches) */
   else return 1;
   if (H.idx != i0) { focus_moved(); sound_focus(); }
   return 1;
@@ -179,6 +219,7 @@ void hub_tick(float dt) {
   if (H.leaving && player_open() && (player_art_full() || app_now() - H.leaveAt > 3)) { H.leaving = 0; } /* covered by the player: it stays under it, so Back from the channel comes back here */
   else if (H.leaving && !player_open() && app_now() - H.leaveAt > 0.4) { H.leaving = 0; H.a.v = 0; tween_set(&H.a, 0); hub_close(); return; } /* (the channel did not open: gone, as before) */
   { int tot = 0; for (int c = 0; c < live_catalogs(); c++) { int n = live_catalog(c, NULL, NULL); if (n > 0) tot += n; } if (tot != H.liveN) build(); } /* the catalogs came in */
+  if (liveguide_on()) return;
   int row = H.idx / COLS; if (!H.ptrHold) tween_to(&H.gridY, -row * PITCH, 0.28f, EASE_ROW); /* the focused row right under the pills (the one above gone, never half under them) */
   { const LiveCh *f = focused(); if (H.inPlayer && f && H.zone == 0 && strcmp(f->id, H.playing) && !live_reach(f->id) && app_now() - H.focusAt > 0.6 && !live_card()->tuning) { Item it; live_item(f, &it); live_peek(&it); } }
   /* (over a channel: OK switches to another; from Home: the preview box plays the focused one, see hub_draw_body) */
@@ -248,6 +289,12 @@ static int hskip(const char *w) { static const char *sk = (const char *)1; if (s
 static void hub_draw_body(void) {
   static float hideK = 1; hideK += ((player_open() && !H.inPlayer ? 0.f : 1.f) - hideK) * fminf(1, app_dt() * 12); /* from Home, the player taking the channel as it plays: it fades away over the picture, and back after */
   float a = H.a.v * hideK; if (a <= 0.004f) return; double now = app_now();
+  if (liveguide_on()) {
+    gfx_opacity_push(a);
+    liveguide_draw(H.open && !H.leaving && !H.inPlayer);
+    gfx_opacity_pop();
+    return;
+  }
   { static int pw; int po = player_open(); if (pw && !po && H.open) { H.focusAt = now; } pw = po; } /* back from the player: the focused one previews again */
   int out = !H.open && !H.leaving; /* leaving: its content sinks a touch as it fades (the backdrop and its shades stay whole: see below) */
   const LiveCh *f = focused(); uint32_t c1, c2; tint_of(f ? art_of(f) : NULL, &c1, &c2); uint32_t ac = ACC2 | 0xff000000u;
@@ -365,5 +412,11 @@ static void hub_draw_body(void) {
     if (empty) xline_draw_w(&xl, xline_wait(&ws, gen, T("Loading channels…"), 1, WL_LIVE, WL_ACT_NONE, 0), SB_W / 2, GRID_TOP + 80, 27, 600, 0, WHITE_A(170), 0, ALIGN_CENTER); else xl.cur[0] = xl.old[0] = 0; }
   gfx_clip_pop();
   if (out) { gfx_offset_pop(); gfx_scale_pop(); }
+  if (H.open && !H.leaving && liveguide_available()) {
+    const float x = 120, y = 512, w = 286, h = 46;
+    gfx_rrect(x, y, w, h, 12, WHITE_A(30));
+    key_hint(x + 12, y + h / 2, K_BLUE, T("Programme guide"), WHITE_A(240), 0);
+    if (!H.inPlayer) hit_act(x, y, w, h, guide_button, 0, 0);
+  }
   gfx_opacity_pop();
 }
